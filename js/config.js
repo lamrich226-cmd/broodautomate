@@ -15,7 +15,7 @@
 // ============================================================
 
 const BA_CONFIG = {
-  app: { name: "Broodautomate", version: "5.36.3" },
+  app: { name: "Broodautomate", version: "5.37.0" },
   currency: "EUR",
 
   supabase: {

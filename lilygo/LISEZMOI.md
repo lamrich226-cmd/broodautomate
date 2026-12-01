@@ -1,11 +1,12 @@
-# Boîtier 4G Broodautomate — LILYGO T-A7670E (programme v1.6)
+# Boîtier 4G Broodautomate — LILYGO T-A7670E (programme v1.7)
 
 Le boîtier reste branché sur la prise RS232 de la machine FAS. Il fait trois choses :
 
-1. **Toutes les 30 secondes** (v1.3), il lit la machine sur le câble RS232 (liste 2, comme le câble : rien n'est remis à zéro).
-   Cette lecture ne coûte **aucune data 4G**. Dès qu'une vente, une porte ou une erreur apparaît, le relevé part
-   **tout de suite** (environ 30 à 40 secondes après la vente). Sans nouveauté, rien n'est envoyé, sauf un relevé de contrôle
-   chaque heure (températures) et le signal de vie toutes les 30 minutes.
+1. **Toutes les 2 minutes** (v1.7 ; 30 secondes avant), il lit la machine sur le câble RS232 (liste 2, comme le câble :
+   rien n'est remis à zéro). Cette lecture ne coûte **aucune data 4G**. Dès qu'une vente, une porte ou une erreur apparaît,
+   le relevé part **tout de suite** — depuis la v1.7, **allégé** : seulement ce qui a changé (voir juste en dessous).
+   Sans nouveauté, rien n'est envoyé, sauf un relevé de contrôle toutes les 6 heures (température) et le signal de vie
+   toutes les 30 minutes.
 2. **Quand la machine envoie d'elle-même** (télémétrie = 1 : vente, porte…), son envoi part **tout de suite**,
    puis le boîtier relit la machine pour mettre les ventes à jour.
 3. **Bouton « 📡 Lire maintenant »** dans Broodautomate : toutes les 2 minutes, le boîtier demande à Supabase
@@ -18,6 +19,63 @@ les plus anciens, stock, porte, température, coupures, erreurs de la machine da
 toute autre trame est bloquée avant l'envoi (même liste de sécurité que le logiciel).
 
 ---
+
+## Mise à jour v1.6 → v1.7 : relevés allégés (moins de data 4G)
+
+**Ce qui change.** Le premier relevé d'une machine part en entier. Ensuite le boîtier compare chaque lecture à ce que le
+serveur a déjà reçu et n'envoie que :
+- les **compteurs de ventes, TOUJOURS en entier** (ID1, ID5, VA1, DA2, PA1, PA2, LA1, EA3) : chaque relevé redonne les
+  totaux de toutes les sélections, une vente ne peut donc jamais se perdre (même si un relevé se perd en route) ;
+- les **événements nouveaux ou changés** (pannes EA1/EA2 et MA5*ERROR, coupures, porte) ; les anciens ne sont plus renvoyés ;
+- la **température** quand elle a bougé de 1 °C (une seule ligne : la plus récente) et dans le relevé de contrôle (6 h) ;
+- la ligne `MA5*BOITIER*PARTIEL`, qui dit à Broodautomate « les autres événements n'ont pas changé ».
+
+Sur le vrai relevé de la Power Lift : **2,9 Ko → 1,6 Ko** pour une vente (−45 %). Le relevé part **en entier** à la première
+lecture, après « Lire maintenant » ou « Flux brut », si le boîtier est mis sur une autre machine (n° et modèle de la ligne
+ID1) ou si les compteurs reculent, si un événement disparaît du journal de la machine, et au moins une fois par jour.
+
+**Coupure de courant** : ce que le serveur a reçu est gardé dans la mémoire permanente de l'ESP32 (NVS, comme une petite
+clé USB intérieure). Le boîtier la retrouve en redémarrant : il ne renvoie pas tout le journal. Cette mémoire n'avance
+qu'**après** la confirmation du serveur (« Reçu par Supabase » ou « Confirmé par Supabase (UDP) ») : un relevé perdu repart
+avec le suivant.
+
+**Ordre obligatoire** : 1) publier **Broodautomate v5.37.0** et l'ouvrir une fois sur chaque appareil (PC, téléphones :
+il se met à jour) ; 2) seulement ensuite, téléverser le boîtier v1.7. (Une appli plus ancienne prendrait de vieilles
+pannes pour des nouvelles au relevé complet du jour.)
+
+**Boîtier déjà en service** — même boîtier dans Broodautomate : historique, ventes, pains chargés et mis,
+alertes, tout reste. Deux façons :
+- **Tu as encore le dossier `broodautomate_lilygo` de ce boîtier sur ton PC** (avec son `config.h`) : télécharge le
+  nouveau programme (étape 3, point 2), remplace les **8 autres fichiers** et **garde ton `config.h`** (il contient la clé
+  du boîtier). Ouvre `broodautomate_lilygo.ino`, téléverse. Ton ancien `config.h` marche tel quel (réglages v1.7 par défaut).
+  Facultatif : dans ton `config.h`, `SURVEILLE_VENTES_SEC 30` → `120` (lecture de la machine toutes les 2 min).
+- **Tu n'as plus ce dossier** : Technique → 📡 Boîtiers 4G → 🔑 sur ce boîtier → **Télécharger le programme complet** →
+  téléverse tout de suite (l'ancienne clé ne marche plus dès que la nouvelle est créée).
+
+**Nouveaux boîtiers** : « Ajouter un boîtier » → programme complet : il est déjà en v1.7 (après la publication).
+
+**Ce que montre le Moniteur série (115200)** :
+```
+[Mémoire] Vide : le premier relevé sera complet (tout le journal de la machine), ensuite seulement ce qui change.
+[Relevé] Complet (première lecture de cette machine) : … → … octets.
+[Envoi] ✔ Confirmé par Supabase (UDP).
+…
+[Relevé] Allégé (seulement ce qui a changé, ventes) : … → … octets.
+```
+Le 2e nombre est ce qui part en 4G : sur la Power Lift, environ 2 900 octets pour un relevé complet, 1 600 pour une vente.
+Après une coupure : `[Mémoire] Retrouvée (gardée malgré l'arrêt) : machine « … », N groupes d'événements déjà envoyés…`.
+La commande `etat` ajoute une ligne « Relevés allégés : mémoire remplie (… groupes d'événements…) ». Dans Broodautomate, la
+version du boîtier devient « v1.7.0 1NCE UDP ».
+
+**Réglages** (`config.h`, section 5 bis ; absents d'un ancien `config.h` = valeurs ci-dessous) :
+`RELEVE_ALLEGE 1` (0 = comme la v1.6 : tout le journal à chaque relevé), `RELEVE_CONTROLE_MIN 360`,
+`TEMP_ECART_DIXIEMES 10` (1,0 °C), `RELEVE_COMPLET_H 24`. Commande `oublie` du Moniteur série : efface la mémoire (le relevé
+suivant part en entier) ; inutile en temps normal, le boîtier voit tout seul qu'il a changé de machine.
+
+**Compilation vérifiée** pour l'ESP32 (« ESP32 Dev Module », carte esp32 2.0.17 et 3.3.12), avec le nouveau `config.h` et
+avec celui de la v1.6.2 : aucune erreur, aucun avertissement. Le programme utilise `Preferences.h`, fourni avec la carte
+esp32 : rien à installer. **Pas encore vérifié** : sur la vraie carte (mémoire NVS) et la vraie machine. Si l'Arduino IDE
+affiche une erreur au téléversement, copie-la à Claude.
 
 ## Mise à jour v1.4 → v1.5 : carte 1NCE, « Lire maintenant » instantané (à tester)
 
@@ -297,6 +355,7 @@ Tape dans la case du haut puis Entrée :
 - `lire` : lit la machine tout de suite ;
 - `envoi` : envoie l'état du boîtier tout de suite ;
 - `demande` : regarde tout de suite s'il y a une demande « Lire maintenant » ;
+- `oublie` (v1.7) : efface la mémoire des relevés allégés (le relevé suivant part en entier) ;
 - une commande AT, par ex. `AT+CSQ` (signal) : réponse du modem.
 
 ### Messages fréquents
@@ -317,6 +376,9 @@ Tape dans la case du haut puis Entrée :
 | `Trame incomplète abandonnée` (une fois de temps en temps) | sans gravité si la lecture se termine quand même par `Données complètes` (la machine renvoie le bloc) |
 
 ## Données mobiles
+v1.7 : les relevés allégés (1,6 Ko au lieu de 2,9 Ko pour une vente sur la Power Lift) et le relevé de contrôle toutes les
+6 h au lieu de chaque heure réduisent encore les données des relevés ; le signal de vie (toutes les 30 min) ne change pas.
+
 Chaque échange en HTTPS coûte environ 5 à 9 Ko. Le boîtier v1.1 passe chez Supabase **toutes les 2 minutes**
 (bouton « Lire maintenant ») : environ **100 à 200 Mo par mois** et par boîtier, plus les relevés (peu : seulement
 quand quelque chose change). C'est sans problème avec un forfait Mobile Vikings de quelques Go.
@@ -324,6 +386,12 @@ Pour une carte avec très peu de données (1NCE : 500 Mo pour 10 ans), dans conf
 `DEMANDE_EVERY_SEC 0` (bouton désactivé) ou `600` (réponse en 10 minutes), et `HEARTBEAT_MIN 60`.
 
 ## Ce qui a été vérifié
+- **Sur ordinateur (v1.7)** : logique du filtre sur 19 lectures inventées et sur le vrai relevé de la Power Lift (mémoire :
+  254 caractères, très loin de la limite de 4000 de la NVS) ; Broodautomate et la fonction `ingest` lisent les relevés allégés
+  exactement comme les complets (ventes, stock, alertes, notifications, porte) ; programme complet dans le simulateur en
+  HTTPS et en UDP, coupure de courant (mémoire retrouvée, journal pas renvoyé), ancien `config.h` de la v1.6.2 ;
+  toutes les anciennes vérifications du simulateur (`essai_udp.sh`) ; compilation pour l'ESP32 (carte esp32 2.0.17 et 3.3.12,
+  nouveau et ancien `config.h`, aucun avertissement avec `-Wall -Wextra`). **Pas encore vérifié** : la vraie carte.
 - **Sur ordinateur (v1.5)** : compilation pour l'ESP32 (esp32 2.0.9, « ESP32 Dev Module ») sans avertissement, en version
   Digi et 1NCE, et le programme complet tel qu'il sort de Broodautomate ; simulateur : écoute UDP avec les 5 façons
   possibles dont le modem peut donner un message reçu (la vraie n'est pas encore connue), `lire` reçu pendant un envoi

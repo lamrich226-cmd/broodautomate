@@ -60,6 +60,7 @@ window.BA = window.BA || {};
         if (k === "ERROR") { const d = fas(f[4], f[5]); return "ERREUR de la machine n° " + (f[4] || "?") + (f[5] ? "/" + f[5] : "") + (d && d.titre ? " = " + d.titre : "") + " · le " + quand(f[2], f[3]) + "."; }
         if (k === "POW ON") return "Journal : la machine a été ALLUMÉE le " + quand(f[2], f[3]) + ".";
         if (k === "POW OFF") return "Journal : la machine a été ÉTEINTE (coupure) le " + quand(f[2], f[3]) + ".";
+        if (k === "BOITIER") return (f[2] || "").trim().toUpperCase() === "PARTIEL" ? "Relevé ALLÉGÉ par le boîtier : seuls les événements nouveaux ou changés sont joints (les autres n'ont pas bougé depuis le relevé d'avant)." : "Ligne ajoutée par le boîtier.";
         if (k === "TEMPER") { const v = Number(f[4]); return "Journal : température " + (Number.isFinite(v) ? (v / 10).toFixed(1).replace(".", ",") + " °C" : "?") + " le " + quand(f[2], f[3]) + "."; }
         return "Journal de la machine : « " + k + " » (réglage, pas utilisé par l'appli).";
       }

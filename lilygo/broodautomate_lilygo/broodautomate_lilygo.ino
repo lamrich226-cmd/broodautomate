@@ -1,5 +1,5 @@
 // ============================================================
-// BROODAUTOMATE — Boîtier 4G pour distributeur FAS (LILYGO T-A7670E) — v1.6.2
+// BROODAUTOMATE — Boîtier 4G pour distributeur FAS (LILYGO T-A7670E) — v1.7.0
 //
 // Ce fichier ne contient que ce mode d'emploi : le programme est dans les
 // autres onglets. LE SEUL ONGLET À MODIFIER EST « config.h ».
@@ -17,7 +17,15 @@
 //   horloge.h       heure belge (été / hiver)
 //   envoi.h         préparation des envois
 //   filtre.h        v1.3 : retire du relevé les lignes inutiles avant l'envoi 4G (moins de data)
+//                   v1.7 : relevé allégé « seulement ce qui a changé » et sa mémoire
 //
+// v1.7 : relevés ALLÉGÉS. Après le premier relevé complet d'une machine, le boîtier n'envoie que ce qui a changé :
+//        compteurs de ventes (toujours complets : aucune vente perdue), événements NOUVEAUX seulement (le journal de la
+//        machine n'est plus répété à chaque relevé), température si elle bouge de 1 °C. Il garde en mémoire permanente
+//        (NVS) ce que le serveur a confirmé : rien n'est renvoyé après une coupure de courant. Un relevé complet au moins
+//        une fois par jour et à chaque « Lire maintenant ». Relevé de contrôle toutes les 6 h (avant : chaque heure).
+//        Surveillance toutes les 2 min (avant : 30 s). Ton config.h d'avant marche tel quel (valeurs par défaut).
+//        Commande « oublie » (Moniteur série) : efface la mémoire, à faire si le boîtier change de machine.
 // v1.6 : carte 1NCE : les relevés, signaux de vie et résultats de « Lire maintenant » partent en UDP (quelques centaines d'octets
 //        au lieu de ~6 Ko en HTTPS), confirmés par le serveur ; plus aucun appel HTTPS en fonctionnement normal.
 //        Repli sur l'HTTPS seulement si l'UDP est muet depuis 2 h alors que l'HTTPS marche (réglages ENVOI_UDP… dans config.h).

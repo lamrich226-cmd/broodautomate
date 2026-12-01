@@ -1,7 +1,10 @@
 // ============================================================
-// BROODAUTOMATE — Boîtier 4G LILYGO T-A7670E (programme principal, v1.6.2)
+// BROODAUTOMATE — Boîtier 4G LILYGO T-A7670E (programme principal, v1.7.0)
 // Lit la machine FAS en RS232 (lecture seule, comme le câble de Broodautomate) et envoie
 // les relevés à Supabase par la 4G (carte 1NCE : en UDP, voir v1.6 ; autres cartes : HTTPS).
+//   • v1.7.0 : relevés ALLÉGÉS : après le premier relevé complet, le boîtier n'envoie que ce qui a changé (ventes toujours
+//     complètes, événements nouveaux seulement, température si elle bouge). Sa mémoire (NVS) tient après une coupure de courant.
+//     Relevé de contrôle toutes les 6 h au lieu de chaque heure. Surveillance par défaut toutes les 2 min (au lieu de 30 s).
 //   • v1.6.2 : n° des envois UDP au hasard au démarrage, plus de « RECU » en tout-UDP, message d'état court (1re phrase).
 //   • v1.6 / v1.6.1 : carte 1NCE : signaux de vie, relevés et résultats de « Lire maintenant » en UDP (repli HTTPS après 2 h d'UDP muet).
 //   • v1.5 : carte 1NCE (ECOUTE_UDP 1) : le boîtier écoute un port UDP ; le Device Controller de 1NCE lui envoie « lire »
@@ -31,12 +34,13 @@
 #include "filtre.h"
 #include "dex_moteur.h"
 #include "modem.h"
+#include <Preferences.h>
 
-#define FW_VERSION "1.6.2"
+#define FW_VERSION "1.7.0"
 
 // v1.3 : si ton config.h date d'avant la v1.3 (il n'a pas cette ligne), la valeur par défaut est prise : tu peux garder ton config.h tel quel
 #ifndef SURVEILLE_VENTES_SEC
-#define SURVEILLE_VENTES_SEC 30
+#define SURVEILLE_VENTES_SEC 120     // v1.7 : 2 min par défaut (avant : 30 s) : 4 fois moins d'écritures dans la mémoire de la machine
 #endif
 
 // v1.4 : réglages ajoutés (si ton config.h date d'avant la v1.4, ces valeurs par défaut sont prises)
@@ -80,6 +84,20 @@
 #define UDP_REESSAI_MIN 30
 #endif
 
+// v1.7 : relevés allégés (si ton config.h date d'avant la v1.7, ces valeurs par défaut sont prises)
+#ifndef RELEVE_ALLEGE
+#define RELEVE_ALLEGE 1          // 1 = seulement ce qui a changé (Power Lift) ; 0 = comme la v1.6 (tout le journal à chaque relevé)
+#endif
+#ifndef RELEVE_CONTROLE_MIN
+#define RELEVE_CONTROLE_MIN 360  // relevé de contrôle (compteurs + température) au moins toutes les N minutes, même sans changement
+#endif
+#ifndef TEMP_ECART_DIXIEMES
+#define TEMP_ECART_DIXIEMES 10   // la température part dès qu'elle a bougé de 1,0 °C depuis la dernière envoyée
+#endif
+#ifndef RELEVE_COMPLET_H
+#define RELEVE_COMPLET_H 24      // un relevé complet (tout le journal) au moins toutes les N heures, par sécurité
+#endif
+
 using namespace ba;
 
 static HardwareSerial ModemSerial(1);
@@ -103,7 +121,8 @@ static void reglerHeure(uint32_t utc, const char* source) {
 
 // ---------------- État ----------------
 // no : numéro du relevé dans la file ; dem : n° de la demande « Lire maintenant » à laquelle il répond (0 = lecture ordinaire)
-struct Releve { std::string texte; bool machineMaitre; uint8_t liste; uint32_t dem; uint32_t no; };
+// v1.7 : avecMem / mem = la mémoire du boîtier une fois ce relevé reçu par le serveur (mise à jour seulement à la confirmation)
+struct Releve { std::string texte; bool machineMaitre; uint8_t liste; uint32_t dem; uint32_t no; bool avecMem; filtre::Memoire mem; };
 static std::deque<Releve> file;
 static uint32_t numeroReleve = 0;
 static size_t octetsEnFile = 0;
@@ -155,7 +174,8 @@ struct MachineIo : MoteurDdcmp::Io {
   void wait(uint32_t m) override { delay(m); }
 };
 static void ajouterReleve(const std::string& texte, bool machineMaitre, int liste, uint32_t dem, bool brut = false);
-static void empiler(const std::string& aEnvoyer, bool machineMaitre, int liste, uint32_t dem);
+static void empiler(const std::string& aEnvoyer, bool machineMaitre, int liste, uint32_t dem, const filtre::Memoire* mem = nullptr);
+static bool releveAllege(const std::string& texte, int liste, uint32_t dem, bool brut);
 static void demandeTerminee(uint32_t d, bool ok, const String& msg);
 static bool demandeEnFile(uint32_t d) { for (auto& r : file) if (r.dem == d) return true; return false; }
 
@@ -233,6 +253,7 @@ static void ajouterReleve(const std::string& texte, bool machineMaitre, int list
     if (machineVue && e == derniereMachine) { Serial.println(F("[Relevé] Envoi de la machine déjà reçu à l'identique : ignoré.")); return; }
     machineVue = true; derniereMachine = e;
   } else {
+    if (RELEVE_ALLEGE && releveAllege(texte, liste, dem, brut)) return;   // v1.7 : seulement ce qui a changé
     uint32_t e = envoi::empreinte(texte);
     bool pareil = empreinteConnue && e == derniereEmpreinte;
     // relevé de contrôle au moins toutes les READ_EVERY_MIN minutes, même sans changement (températures)
@@ -247,7 +268,7 @@ static void ajouterReleve(const std::string& texte, bool machineMaitre, int list
   }
   empiler(aEnvoyer, machineMaitre, liste, dem);
 }
-static void empiler(const std::string& aEnvoyer, bool machineMaitre, int liste, uint32_t dem) {
+static void empiler(const std::string& aEnvoyer, bool machineMaitre, int liste, uint32_t dem, const filtre::Memoire* mem) {
   // place limitée : on enlève d'abord les anciens relevés de contrôle (le suivant contient les mêmes compteurs)
   while (file.size() >= 8 || octetsEnFile + aEnvoyer.size() > 65000) {
     auto it = file.begin();
@@ -257,9 +278,74 @@ static void empiler(const std::string& aEnvoyer, bool machineMaitre, int liste, 
     octetsEnFile -= it->texte.size();
     file.erase(it);
   }
-  file.push_back({aEnvoyer, machineMaitre, (uint8_t)liste, dem, ++numeroReleve});
+  Releve r; r.texte = aEnvoyer; r.machineMaitre = machineMaitre; r.liste = (uint8_t)liste; r.dem = dem; r.no = ++numeroReleve;
+  r.avecMem = mem != nullptr; if (mem) r.mem = *mem;
+  file.push_back(r);
   octetsEnFile += aEnvoyer.size();
   Serial.printf("[Relevé] %u octets %s → à envoyer (%u en attente).\n", (unsigned)aEnvoyer.size(), machineMaitre ? "envoyés par la machine" : dem ? "lus à la demande de Broodautomate" : "lus (liste 2)", (unsigned)file.size());
+}
+
+// ---------------- v1.7 : relevé allégé (seulement ce qui a changé) ----------------
+// memConfirmee : ce que le serveur a reçu (confirmé) ; gardée dans la mémoire permanente (NVS) : elle tient après une coupure.
+// memEnFile    : ce qui est déjà dans la file d'envoi (pour ne pas remettre la même chose en file à chaque lecture).
+// Le relevé est construit par rapport à memConfirmee : tout ce que le serveur n'a pas encore confirmé y est.
+static filtre::Memoire memConfirmee, memEnFile;
+static const char* const NVS_ESPACE = "broodauto";
+static void sauverMemoire() {
+  Preferences p;
+  if (!p.begin(NVS_ESPACE, false)) { Serial.println(F("[Mémoire] ✖ Mémoire permanente inaccessible : rien n'est gardé (relevés complets).")); return; }
+  std::string t = filtre::versTexte(memConfirmee);
+  if (t.empty()) p.remove("mem"); else p.putString("mem", t.c_str());
+  p.end();
+}
+static String dixiemes(int32_t t) { char b[16]; snprintf(b, sizeof b, "%s%ld,%ld", t < 0 ? "-" : "", (long)(t < 0 ? -t : t) / 10, (long)(t < 0 ? -t : t) % 10); return String(b); }
+static void chargerMemoire() {
+  std::string t;
+  Preferences p;
+  if (p.begin(NVS_ESPACE, true)) { t = p.getString("mem", "").c_str(); p.end(); }
+  if (filtre::depuisTexte(t, memConfirmee))
+    Serial.printf("[Mémoire] Retrouvée (gardée malgré l'arrêt) : machine « %s », %u groupes d'événements déjà envoyés%s%s.\n", memConfirmee.machine.c_str(),
+                  (unsigned)memConfirmee.groupes.size(), memConfirmee.tempConnue ? ", température " : "", memConfirmee.tempConnue ? (dixiemes(memConfirmee.temp) + " °C").c_str() : "");
+  else Serial.println(F("[Mémoire] Vide : le premier relevé sera complet (tout le journal de la machine), ensuite seulement ce qui change."));
+  memEnFile = memConfirmee;
+}
+// Relevé confirmé par le serveur : la mémoire avance (écrite dans la NVS seulement si elle a vraiment changé : quelques fois par jour)
+static void validerMemoire(const filtre::Memoire& m) {
+  bool change = !memConfirmee.valide || m.machine != memConfirmee.machine || m.groupes != memConfirmee.groupes || m.tempConnue != memConfirmee.tempConnue ||
+                m.temp != memConfirmee.temp || m.utcComplet != memConfirmee.utcComplet;
+  memConfirmee = m;
+  if (change) sauverMemoire();
+}
+static void oublierMemoire() { memConfirmee = filtre::Memoire(); memEnFile = filtre::Memoire(); sauverMemoire(); }
+// Renvoie false si le relevé n'est pas un relevé EVA-DTS complet et sain : il part alors comme avant (tel quel).
+static bool releveAllege(const std::string& texte, int liste, uint32_t dem, bool brut) {
+  filtre::Analyse a = filtre::analyser(texte);
+  if (!a.reconnu) return false;
+  uint32_t utc = horlogeOk ? utcMaintenant() : 0;
+  filtre::Ecart eC = filtre::comparer(a, memConfirmee, TEMP_ECART_DIXIEMES);
+  if (memConfirmee.valide && !eC.memoireOk) {
+    Serial.println(F("[Mémoire] Autre machine (ou compteurs de la machine remis à zéro) : la mémoire repart de zéro, relevé complet."));
+    oublierMemoire();
+  }
+  bool ventes = !empreinteConnue || a.empreinteVentes != derniereEmpreinte;
+  derniereEmpreinte = a.empreinteVentes; empreinteConnue = true;
+  bool controle = RELEVE_CONTROLE_MIN > 0 && (!dernierReleveEnFile || millis() - dernierReleveEnFile >= (uint32_t)RELEVE_CONTROLE_MIN * 60000UL);
+  bool demande = dem || lectureForcee || brut;
+  filtre::Decision d = filtre::decider(a, memConfirmee, memEnFile, ventes, controle, demande, utc, TEMP_ECART_DIXIEMES, RELEVE_COMPLET_H);
+  if (!d.envoyer) return true;                                     // rien de nouveau : rien à envoyer
+  std::string out = brut ? texte : filtre::construire(a, d.complet ? nullptr : &memConfirmee, d.avecTemp);
+  if (out.empty()) return false;
+  filtre::Memoire m2 = filtre::apres(a, memConfirmee, d.complet, d.avecTemp, utc);
+  memEnFile = m2;
+  dernierReleveEnFile = millis(); if (!dernierReleveEnFile) dernierReleveEnFile = 1;
+  const char* pourquoi = d.premier ? "première lecture de cette machine" : demande ? "demandé" : d.quotidien ? "relevé complet du jour"
+                       : "un événement a quitté le journal de la machine";
+  if (brut) Serial.printf("[Relevé] Flux brut : complet, sans filtre (%u octets).\n", (unsigned)out.size());
+  else if (d.complet) Serial.printf("[Relevé] Complet (%s) : %u → %u octets.\n", pourquoi, (unsigned)texte.size(), (unsigned)out.size());
+  else Serial.printf("[Relevé] Allégé (seulement ce qui a changé%s%s%s) : %u → %u octets.\n", ventes ? ", ventes" : "", d.evenements ? ", événements" : "",
+                     d.avecTemp ? ", température" : "", (unsigned)texte.size(), (unsigned)out.size());
+  empiler(out, false, liste, dem, &m2);
+  return true;
 }
 
 // ---------------- v1.4 : FAS 480 (DEX) ----------------
@@ -591,13 +677,17 @@ static void afficherEtat() {
   Serial.printf("Machine : %s ; lectures %u, échecs %u ; relevés en attente : %u\n", statut.c_str(), (unsigned)nbLectures, (unsigned)nbEchecs, (unsigned)file.size());
   Serial.printf("Envois réussis %u, ratés %u ; dernier envoi réussi il y a %lu s\n", (unsigned)nbEnvois, (unsigned)nbEnvoisRates, dernierEnvoiOk ? (unsigned long)((millis() - dernierEnvoiOk) / 1000) : 0UL);
   if (proto == PROTO_DEX) Serial.printf("Lecture de la 480 chaque %d s ; relevé de contrôle au moins chaque %d min ; bouton « Lire maintenant » vérifié toutes les %u s", DEX_LECTURE_SEC, DEX_RECAP_MIN, (unsigned)ecouteSec);
-  else Serial.printf("Surveillance chaque %d s ; relevé de contrôle au moins chaque %d min ; bouton « Lire maintenant » vérifié toutes les %u s", SURVEILLE_VENTES_SEC, READ_EVERY_MIN, (unsigned)ecouteSec);
+  else Serial.printf("Surveillance chaque %d s ; relevé de contrôle au moins chaque %d min ; bouton « Lire maintenant » vérifié toutes les %u s", SURVEILLE_VENTES_SEC, RELEVE_ALLEGE ? RELEVE_CONTROLE_MIN : READ_EVERY_MIN, (unsigned)ecouteSec);
   if (demandeId || lectureDem) Serial.printf(" ; demande en cours n°%u", (unsigned)(lectureDem ? lectureDem : demandeId));
   if (demandesRatees) Serial.printf(" ; %u vérifications ratées", (unsigned)demandesRatees);
   Serial.println();
+  if (MODE == 0 && RELEVE_ALLEGE && proto != PROTO_DEX)
+    Serial.printf("Relevés allégés : mémoire %s (%u groupes d'événements%s%s) ; température envoyée si elle bouge de %s °C ; relevé complet au moins chaque %d h\n",
+                  memConfirmee.valide ? "remplie" : "vide", (unsigned)memConfirmee.groupes.size(), memConfirmee.tempConnue ? ", dernière température " : "",
+                  memConfirmee.tempConnue ? (dixiemes(memConfirmee.temp) + " °C").c_str() : "", dixiemes(TEMP_ECART_DIXIEMES).c_str(), RELEVE_COMPLET_H);
   if (ECOUTE_UDP) Serial.printf("Carte 1NCE, écoute UDP : port %d %s ; messages reçus %u ; envoyés à 1NCE %u\n", UDP_PORT_ECOUTE, modem.udpPret ? "ouvert" : "FERMÉ", (unsigned)udpNbRecus, (unsigned)udpNbEnvoyes);
-  if (ECOUTE_UDP) Serial.println(F("Commandes : etat, lire, envoi, demande, udp, aide, ou une commande AT (ex. AT+CSQ)"));
-  else Serial.println(F("Commandes : etat, lire, envoi, demande, aide, ou une commande AT (ex. AT+CSQ)"));
+  if (ECOUTE_UDP) Serial.println(F("Commandes : etat, lire, envoi, demande, udp, oublie, aide, ou une commande AT (ex. AT+CSQ)"));
+  else Serial.println(F("Commandes : etat, lire, envoi, demande, oublie, aide, ou une commande AT (ex. AT+CSQ)"));
   Serial.println(F("------------------------------------------------------------"));
 }
 static void console() {
@@ -613,11 +703,12 @@ static void console() {
     else if (m == "envoi") { dernierPing = 0; prochainEssaiEnvoi = 0; dernierEnvoiOk = millis() - (uint32_t)HEARTBEAT_MIN * 60000UL - 1; Serial.println(F("[Console] Signal de vie demandé.")); }
     else if (m == "udp") { if (ECOUTE_UDP) { udpVivantDemande = true; Serial.println(F("[Console] Petit message de test vers 1NCE demandé.")); } else Serial.println(F("[Console] Écoute UDP désactivée (ECOUTE_UDP 0 dans config.h).")); }
     else if (m == "demande") { prochaineDemande = millis(); Serial.println(F("[Console] Je regarde tout de suite s'il y a une demande de lecture.")); }
+    else if (m == "oublie") { oublierMemoire(); Serial.println(F("[Console] Mémoire du boîtier effacée : le prochain relevé sera complet (à faire si le boîtier change de machine).")); }
     else if (m.startsWith("at")) {
       if (MODE == 2) { Serial.println(F("[Console] Modem éteint en mode 2.")); continue; }
       Serial.println("[Console] " + cmd + " →");
       Serial.println(modem.passerelle(cmd));
-    } else Serial.println(F("[Console] Commande inconnue. Tape : etat, lire, envoi, demande ou une commande AT."));
+    } else Serial.println(F("[Console] Commande inconnue. Tape : etat, lire, envoi, demande, oublie ou une commande AT."));
   }
 }
 
@@ -631,7 +722,8 @@ void setup() {
   Serial.printf("Broodautomate — boîtier 4G LILYGO v%s\n", FW_VERSION);
   Serial.printf("Mode %d : %s\n", MODE, MODE == 0 ? "NORMAL (lecture de la machine + envoi)" : MODE == 1 ? "ESSAI 4G sans machine" : "ESSAI de la liaison RS232 (sans 4G)");
   if (ECOUTE_UDP && MODE != 2) Serial.printf("Carte 1NCE : le boîtier écoute le port UDP %d (« lire » envoyé par le Device Controller = lecture tout de suite)\n", UDP_PORT_ECOUTE);
-  if (MODE == 0) Serial.printf("Surveillance de la machine toutes les %d s (0 = non) ; relevé de contrôle au moins chaque %d min ; « Lire maintenant » vérifié toutes les %d s\n", SURVEILLE_VENTES_SEC, READ_EVERY_MIN, DEMANDE_EVERY_SEC);
+  if (MODE == 0) Serial.printf("Surveillance de la machine toutes les %d s (0 = non) ; relevé de contrôle au moins chaque %d min ; « Lire maintenant » vérifié toutes les %d s\n", SURVEILLE_VENTES_SEC, RELEVE_ALLEGE ? RELEVE_CONTROLE_MIN : READ_EVERY_MIN, DEMANDE_EVERY_SEC);
+  if (MODE == 0 && RELEVE_ALLEGE) Serial.println(F("Relevés allégés (v1.7) : ventes toujours complètes, événements seulement s'ils sont nouveaux, température si elle bouge."));
   Serial.println(F("============================================================"));
   MachineSerial.setRxBufferSize(4096);
   MachineSerial.begin(MACHINE_BAUD, SERIAL_8N1, MACHINE_RX_PIN, MACHINE_TX_PIN);
@@ -641,6 +733,7 @@ void setup() {
   }
   if (strstr(DEVICE_KEY, "COLLE_ICI") || strlen(DEVICE_KEY) < 16)
     Serial.println(F("[Config] ⚠ DEVICE_KEY n'est pas remplie dans config.h : Supabase refusera les envois."));
+  if (MODE == 0 && RELEVE_ALLEGE) chargerMemoire();  // v1.7 : ce que le serveur a déjà reçu (gardé malgré l'arrêt)
   if (MODE == 0) choisirProtocole("démarrage");      // avant le modem : la machine est tranquille
   modem.idle = pompe;
   if (modem.demarrer() && modem.connecter()) synchroHeure();
@@ -727,6 +820,7 @@ void loop() {
             for (auto it = file.begin(); it != file.end(); ++it) {
               if (it->no != no) continue;
               uint32_t dem = it->dem;
+              if (it->avecMem) validerMemoire(it->mem);      // v1.7 : le serveur a ce relevé : la mémoire avance
               octetsEnFile -= it->texte.size();
               file.erase(it);
               if (dem && !demandeEnFile(dem)) demandeTerminee(dem, true, "");

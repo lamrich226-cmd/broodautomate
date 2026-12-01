@@ -72,8 +72,8 @@ const ATTENDU_ARCH = ITS.filter(i => i.status !== "open" && tOf(i) < NOW - 7 * D
 
 (async () => {
   console.log("== 0. Fichiers");
-  ok("version 5.36.3 dans config.js", /version: "5\.36\.3"/.test(lire("js/config.js")));
-  ok("index.html et operateur.html : tous les fichiers en ?v=5.36.3", [lire("index.html"), lire("operateur.html")].every(h => /\?v=5\.36\.3/.test(h) && !/\?v=5\.36\.2/.test(h)));
+  ok("version 5.37.0 dans config.js", /version: "5\.37\.0"/.test(lire("js/config.js")));
+  ok("index.html et operateur.html : tous les fichiers en ?v=5.37.0", [lire("index.html"), lire("operateur.html")].every(h => /\?v=5\.37\.0/.test(h) && !/\?v=5\.36\.2/.test(h)));
   const sr = lire("js/store-reel.js");
   ok("store-reel.js : 3e ligne « arch », écrite avec contrôle de version, relue et réunie (rien ne se perd)",
     /in\("id", \["main", "hist", "arch"\]\)/.test(sr) && /async saveArch\(version, arch\)/.test(sr) && /\.eq\("id", "arch"\)\.eq\("version", version\)/.test(sr) && /function pickArch\(/.test(sr) && /async function reloadArch\(/.test(sr));

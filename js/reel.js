@@ -296,6 +296,61 @@ window.BA = window.BA || {};
     });
   }
 
+  // ---------------- v5.37 : relevés allégés du boîtier v1.7 (mémoire des événements de chaque machine) ----------------
+  // Le boîtier v1.7 ne renvoie plus tout le journal de la machine à chaque relevé : seulement les événements NOUVEAUX ou
+  // CHANGÉS (chaque groupe « même code, même date, même heure » en entier) et la ligne « MA5*BOITIER*PARTIEL ».
+  // Les événements sont donc comparés à la MÉMOIRE de la machine (dernier nombre vu de chaque événement, dernier état
+  // « actif » de chaque code) et plus au seul relevé d'avant, qui peut être allégé :
+  //   relevé complet (câble, clé USB, boîtier v1.6, relevé complet du boîtier v1.7) : la mémoire devient exactement ce relevé ;
+  //   relevé allégé : seuls les événements présents mettent la mémoire à jour (les absents n'ont pas changé).
+  // Avec des relevés tous complets, le résultat est exactement celui de BA.EvaDts.nouveautes (comparaison au relevé d'avant).
+  const MARQUE_PARTIEL = /(^|\n)MA5\*BOITIER\*PARTIEL[ \t]*(\r?\n|$)/;
+  const relevePartiel = raw => MARQUE_PARTIEL.test(String(raw || ""));
+  const typeEv = e => e.type || "eva";
+  const cleEv = e => {
+    const t = typeEv(e);
+    if (t === "eva") return "e|" + e.code + "|" + (e.date || "") + "|" + (e.time || "");
+    if (t === "fas") return "f|" + e.code + "/" + (e.sous || "") + "|" + (e.date || "") + "|" + (e.time || "");
+    if (t === "pow") return "p|" + (e.off || "") + "|" + (e.on || "");
+    return "";
+  };
+  const nombreEv = e => typeEv(e) === "pow" ? 1 : Math.max(1, Number(e.count) || 1);
+  function memoireEvenements(errors) {
+    const mem = { v: 1, n: {}, a: {} };
+    (errors || []).forEach(e => {
+      const k = cleEv(e); if (!k) return;
+      mem.n[k] = (mem.n[k] || 0) + nombreEv(e);
+      if (typeEv(e) === "eva") mem.a[e.code] = e.active;
+    });
+    return mem;
+  }
+  const memoireValide = m => !!m && m.v === 1 && !!m.n && typeof m.n === "object" && !!m.a && typeof m.a === "object";
+  // mem : mémoire de la machine (ou rien : on part du relevé d'avant, comme avant la v5.37)
+  // Renvoie { nv : comme BA.EvaDts.nouveautes, mem : la mémoire après ce relevé }
+  function suiviEvenements(mem, ancienErrors, nouveauErrors, partiel) {
+    const avant = memoireValide(mem) ? mem : memoireEvenements(ancienErrors);
+    const res = { eva: [], fas: [], pow: [], activations: [], temp: [] };
+    const reste = Object.assign({}, avant.n);
+    (nouveauErrors || []).forEach(e => {
+      const t = typeEv(e), k = cleEv(e);
+      if (t === "eva" || t === "fas") {
+        const n = nombreEv(e), deja = reste[k] || 0;
+        if (n > deja) (t === "eva" ? res.eva : res.fas).push(Object.assign({}, e, { nouveaux: n - deja }));
+        else if (t === "eva" && e.active === true && avant.a[e.code] === false) res.activations.push(e);
+        reste[k] = Math.max(0, deja - n);
+      } else if (t === "pow") {
+        if (!reste[k]) res.pow.push(e); else reste[k]--;
+      }
+    });
+    // températures : comme avant (date et heure absentes du relevé d'avant)
+    const cleT = e => (e.date || "") + "|" + (e.time || "");
+    const avantT = new Set((ancienErrors || []).filter(e => typeEv(e) === "temp").map(cleT));
+    (nouveauErrors || []).forEach(e => { if (typeEv(e) === "temp" && !avantT.has(cleT(e))) res.temp.push(e); });
+    const ici = memoireEvenements(nouveauErrors);
+    const apres = partiel ? { v: 1, n: Object.assign({}, avant.n, ici.n), a: Object.assign({}, avant.a, ici.a) } : ici;
+    return { nv: res, mem: apres };
+  }
+
   const Reel = {
     machineMs, addSpan,
 
@@ -621,6 +676,7 @@ window.BA = window.BA || {};
     _lightCopy: lightCopy
   };
 
+  Object.assign(Reel, { relevePartiel, memoireEvenements, suiviEvenements });     // v5.37
   BA.Reel = Reel;
   BA.Live = Live;
 })();

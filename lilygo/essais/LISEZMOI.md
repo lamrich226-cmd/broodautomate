@@ -16,3 +16,14 @@ Ces fichiers ne vont PAS dans le LILYGO : ils servent à vérifier le programme 
 - `test_dex.cpp` (v1.4) : la lecture DEX d'une FAS 480 contre une fausse machine DEX (sonde, lecture complète, blocs abîmés, machine muette) et le filtre allégé (erreurs nouvelles, une température, G85/SE). `g++ -std=gnu++17 -I../broodautomate_lilygo test_dex.cpp -o t_dex && ./t_dex [relevé 480 réel facultatif]`. Sans paramètre : relevé inventé.
 - `test_filtre.mjs` + `filtre_outil.cpp` : le relevé allégé est lu par Broodautomate exactement comme l'original (`node test_filtre.mjs`). Résultat : `console.txt` (Moniteur série), `envois.txt` (fonction ingest),
   `rpc.txt` (fonction ba_boitier).
+- **v1.7 (relevés allégés)** — toutes les données sont INVENTÉES (`releves_inventes.mjs` : machine au format Power Lift, horloge
+  arrêtée comme sur le terrain) :
+  - `test_allege.mjs` + `allege_outil.cpp` : la logique de `filtre.h` sur 19 lectures (envoi ou pas, complet ou allégé, avec ou
+    sans température, envoi perdu, mémoire effacée), puis Broodautomate (`js/reel.js`) ET la fonction `ingest` (sa vraie
+    `lireReleve`) lisent les relevés allégés exactement comme les complets : mêmes ventes, mêmes nouveaux événements, mêmes
+    notifications, même porte. `node test_allege.mjs` (g++ ; Node 22.6 ou plus récent).
+  - `test_allege_sim.mjs` : le programme complet dans le simulateur, en HTTPS et en UDP (scénarios `allege` puis
+    `allege_redemarrage` = coupure de courant : même dossier, mémoire permanente retrouvée) et avec l'ancien `config.h`
+    de la v1.6.2 (`sim/config_v162.h`) gardé tel quel. `node test_allege_sim.mjs` (g++ et bash).
+  - `sim/Preferences.h` : fausse mémoire permanente (NVS) dans des fichiers `nvs_<espace>_<clé>.txt`, limite de 4000 caractères
+    comme sur l'ESP32 ; le simulateur affiche le nombre d'écritures (`nvs=` dans la ligne RESUME).

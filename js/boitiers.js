@@ -249,7 +249,9 @@ window.BA = window.BA || {};
       return "ok";
     }
     const diff = BA.EvaDts.compare(ancien, audit);
-    const nv = BA.EvaDts.nouveautes(ancien ? ancien.errors : null, audit.errors);
+    // v5.37 : événements comparés à la mémoire de la machine (relevés allégés du boîtier v1.7 : « MA5*BOITIER*PARTIEL »)
+    const suivi = BA.Reel.suiviEvenements(m0.evm, ancien ? ancien.errors : null, audit.errors, BA.Reel.relevePartiel(R.raw));
+    const nv = suivi.nv;
     const nouveaux = diff.baseline ? 0 : nv.eva.length + nv.fas.length + nv.pow.length + nv.activations.length;
     const temps = diff.baseline ? (audit.errors || []).filter(e => e.type === "temp") : nv.temp;
     const appliquer = !diff.baseline && !diff.anomalies && !diff.identique;
@@ -265,6 +267,7 @@ window.BA = window.BA || {};
       else BA.Reel.applyAudit(s, x.num, x0);
       BA.Model.resolveEvents(s, x.num, "BOX_WRONG");
       x.g4 = { rid: R.id, base: "r" + R.id, at: tm, sig: sigOld || sig || undefined };
+      x.evm = suivi.mem;                                          // v5.37 : mémoire des événements de la machine
       fait = true;
     }, false, { derived: true });
     audits.set(R.id, audit);

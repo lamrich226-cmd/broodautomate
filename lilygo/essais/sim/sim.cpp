@@ -2,6 +2,7 @@
 // modem A7670 simulé (commandes AT, réseau, heure, HTTPS) et machine FAS simulée (DDCMP).
 #include "Arduino.h"
 uint32_t g_millis = 0;
+uint32_t g_nvsEcritures = 0;
 HardwareSerial Serial(0);
 EspClass ESP;
 static int g_restarts = 0;
@@ -126,6 +127,8 @@ struct FausseMachine : Port {
   std::string rapport, evenement; bool active = true, echo = false, envoiApresLecture = false;
   uint8_t mTx = 0, lastPcXx = 0; std::deque<std::vector<uint8_t>> file; bool attendAck = false; uint8_t xxAttendu = 0;
   int lectures = 0, sessionsMachine = 0; bool esclave = false; int sondesDex = 0;
+  bool compterLectures = false; unsigned long lecturesBase = 0;   // v1.7 : EA309 monte à chaque lecture (comme une vraie machine)
+  void majLectures();
   void ctrl(uint8_t type, uint8_t b4, uint8_t b5) { std::vector<uint8_t> f = {5, type, 0x40, b4, b5, 1}; ba::ddcmp::avecCrc(f); envoyer(std::string(f.begin(), f.end()), 3); }
   void msg(const std::vector<uint8_t>& body) { mTx++; auto m = ba::ddcmp::message(body, lastPcXx, mTx, 1); envoyer(std::string(m.begin(), m.end()), 3); }
   void pousser(const std::vector<uint8_t>& b) { file.push_back(b); if (!attendAck) suivant(); }
@@ -147,7 +150,7 @@ struct FausseMachine : Port {
     lastPcXx = b[4];
     const uint8_t* c = b + 8;
     if (c[0] == 0x77 && c[1] == 0xE0) pousser({0x88, 0xE0, 1, 0, 0, 0, 0, '2', '0', '2', '1', '6', '4', '1', '7', 1, 2, 0, 0, 1, 0});
-    else if (c[0] == 0x77 && c[1] == 0xE2) { lectures++; uint16_t L = rapport.size(); pousser({0x88, 0xE2, 1, c[3], 1, 0, 0, (uint8_t)(L >> 8), (uint8_t)(L & 255)}); blocs(rapport); }
+    else if (c[0] == 0x77 && c[1] == 0xE2) { lectures++; if (compterLectures) majLectures(); uint16_t L = rapport.size(); pousser({0x88, 0xE2, 1, c[3], 1, 0, 0, (uint8_t)(L >> 8), (uint8_t)(L & 255)}); blocs(rapport); }
     else if (c[0] == 0x77 && c[1] == 0xFF) { ctrl(1, lastPcXx, 0); if (envoiApresLecture && !esclave) envoiPrevu = g_millis + 2000; }
     else if (c[0] == 0x88 && c[1] == 0xE0) { ctrl(1, lastPcXx, 0); uint16_t L = texteMachine().size(); pousser({0x77, 0xE3, 0, 2, (uint8_t)(L >> 8), (uint8_t)(L & 255)}); }
     else if (c[0] == 0x88 && c[1] == 0xE3) { ctrl(1, lastPcXx, 0); blocs(texteMachine()); finBlocs = true; }
@@ -221,6 +224,27 @@ static void refaireG85(std::string& r) {
   r.clear(); for (auto& x : l) { r += x; r += "\r\n"; }
 }
 static FauxModem modemSim; static FausseMachine machineSim;
+// v1.7 : remplace une ligne entière du relevé de la machine simulée (et recalcule G85)
+static void remplacerLigne(const std::string& debut, const std::string& nouvelle) {
+  std::string& r = machineSim.rapport; size_t p = r.find("\r\n" + debut);
+  if (p == std::string::npos) return; p += 2; size_t e = r.find("\r\n", p);
+  r.replace(p, e - p, nouvelle); refaireG85(r);
+}
+static void insererAvant(const std::string& debut, const std::string& lignes) {
+  std::string& r = machineSim.rapport; size_t p = r.find("\r\n" + debut);
+  if (p == std::string::npos) return; r.insert(p + 2, lignes); refaireG85(r);
+  // SE : une ligne de plus par ligne insérée
+  size_t q = r.find("\r\nSE*"); if (q != std::string::npos) { size_t a = q + 5, b = r.find('*', a); int n = atoi(r.c_str() + a); for (char c : lignes) if (c == '\n') n++; r.replace(a, b - a, std::to_string(n)); }
+}
+void FausseMachine::majLectures() {
+  size_t p = rapport.find("\r\nEA3*"); if (p == std::string::npos) return;
+  size_t e = rapport.find("\r\n", p + 2); std::string l = rapport.substr(p + 2, e - p - 2);
+  std::vector<std::string> f; std::string cur; for (char c : l) { if (c == '*') { f.push_back(cur); cur.clear(); } else cur += c; } f.push_back(cur);
+  if (f.size() < 11) return;
+  f[9] = std::to_string(lecturesBase + (unsigned long)lectures);
+  std::string n; for (size_t i = 0; i < f.size(); i++) { if (i) n += '*'; n += f[i]; }
+  remplacerLigne("EA3*", n);
+}
 static std::map<uint32_t, int> evenements;           // ms → action
 static void simMachineTick();
 void simTick() {
@@ -243,7 +267,13 @@ void simTick() {
   if (a == 34) modemSim.udpRecoit("lire 77");        // v1.5.2 : la demande n°77 de Broodautomate, par 1NCE
   if (a == 35) modemSim.udpRecoit("lire 78 b");      // … n°78, avec le relevé complet (flux brut)
   if (a == 36) modemSim.udpRecoit("lire 99x");       // … pas une demande valable : seulement affiché
-  if (a == 40) modemSim.ackMode = 1;                // v1.6 : le serveur se remet à confirmer (fin de la panne UDP)
+  if (a == 40) modemSim.ackMode = 1;
+  // v1.7 : ce qui change dans la machine (relevé inventé)
+  if (a == 50) { remplacerLigne("EA2*EGS*", "EA2*EGS****1"); remplacerLigne("EA2*EGT*", "EA2*EGT****0"); }       // porte ouverte
+  if (a == 51) { remplacerLigne("EA2*EGS*", "EA2*EGS****0"); remplacerLigne("EA2*EGT*", "EA2*EGT****1"); }       // porte fermée
+  if (a == 52) { insererAvant("EA1*EGS*", "EA1*E45*220414*1512***+120\r\nEA2*E45****1\r\n"); insererAvant("MA5*INDXPR*", "MA5*ERROR*220414*1512*45*54\r\n"); }   // nouvelle panne
+  if (a == 54) { size_t p = machineSim.rapport.find("VA1*638220*2238"); if (p != std::string::npos) { machineSim.rapport.replace(p, 15, "VA1*638470*2239"); refaireG85(machineSim.rapport); } }   // vente (après redémarrage)
+  if (a == 53) { size_t p = machineSim.rapport.find("MA5*TEMPER*220414*1512*+46"); if (p != std::string::npos) { machineSim.rapport.replace(p, 26, "MA5*TEMPER*220414*1512*+61"); refaireG85(machineSim.rapport); } }                // v1.6 : le serveur se remet à confirmer (fin de la panne UDP)
   if (a == 32) { modemSim.udpOuvert = false; modemSim.rep("\r\n+CIPEVENT: NETWORK CLOSED UNEXPECTEDLY\r\n"); }
   if (a == 3) modemSim.reseau = false;
   if (a == 4) modemSim.reseau = true;
@@ -280,6 +310,15 @@ int main(int argc, char** argv) {
     else if (scen == "udp_repli") { modemSim.liaison1Impossible = true; evenements[10UL * 60000UL] = 31; duree = 15UL * 60000UL; }
     else { evenements[10UL * 60000UL] = 31; duree = 15UL * 60000UL; modemSim.udpFormat = scen == "udp_ipd" ? 1 : scen == "udp_ipd_seul" ? 2 : scen == "udp_brut" ? 3 : 4; }
   }
+  // v1.7 : relevés allégés. « allege » : mémoire vide → relevé complet, puis vente, porte ouverte / fermée, panne, température, vente.
+  // « allege_redemarrage » (2e lancement dans le même dossier = coupure de courant) : mémoire retrouvée, machine dans son dernier état.
+  if (scen == "allege" || scen == "allege_redemarrage") {
+    if (scen == "allege_redemarrage") { std::ifstream g("machine_fin.txt", std::ios::binary); std::stringstream t; t << g.rdbuf(); if (!t.str().empty()) machineSim.rapport = t.str(); }
+    { size_t p = machineSim.rapport.find("\r\nEA3*"); if (p != std::string::npos) { std::string l = machineSim.rapport.substr(p + 2, machineSim.rapport.find("\r\n", p + 2) - p - 2); int k = 0; size_t q = 0; while (k < 9 && (q = l.find('*', q)) != std::string::npos) { q++; k++; } machineSim.lecturesBase = strtoul(l.c_str() + q, nullptr, 10); } }
+    machineSim.compterLectures = true; modemSim.ackMode = 1;
+    if (scen == "allege") { evenements[10UL * 60000UL] = 2; evenements[20UL * 60000UL] = 50; evenements[22UL * 60000UL] = 51; evenements[30UL * 60000UL] = 52; evenements[40UL * 60000UL] = 53; evenements[50UL * 60000UL] = 10; duree = 70UL * 60000UL; }
+    else { evenements[10UL * 60000UL] = 54; duree = 20UL * 60000UL; }
+  }
   if (scen == "cle") modemSim.code = 401;
   if (scen == "boucle") { machineSim.echo = true; duree = 10000; }
   // bouton « Lire maintenant » : demande n°7 à 10 min, n°8 à 30 min (relevé identique : envoyé quand même)
@@ -311,6 +350,7 @@ int main(int argc, char** argv) {
   fprintf(stderr, "udpRefuses=%d acquittes=%d\n", modemSim.udpRefuses, modemSim.acquittes);
   for (auto& e : modemSim.udpEnvois) { fputs(e.c_str(), o); fputc('\n', o); }
   fclose(o);
-  fprintf(stderr, "RESUME scen=%s envois=%zu lectures=%d sessionsMachine=%d restarts=%d http=%d rpc=%zu rpcSansCle=%d\n", scen.c_str(), modemSim.envois.size(), machineSim.lectures, machineSim.sessionsMachine, g_restarts, modemSim.actions, modemSim.appelsRpc.size(), modemSim.rpcSansCle);
+  { FILE* m = fopen("machine_fin.txt", "wb"); if (m) { fputs(machineSim.rapport.c_str(), m); fclose(m); } }
+  fprintf(stderr, "RESUME scen=%s envois=%zu lectures=%d sessionsMachine=%d restarts=%d http=%d rpc=%zu rpcSansCle=%d nvs=%u\n", scen.c_str(), modemSim.envois.size(), machineSim.lectures, machineSim.sessionsMachine, g_restarts, modemSim.actions, modemSim.appelsRpc.size(), modemSim.rpcSansCle, (unsigned)g_nvsEcritures);
   return 0;
 }

@@ -141,7 +141,10 @@ window.BA = window.BA || {};
     const audit = BA.EvaDts.toAudit(analyse);
     const ancien = await dernierAudit(m.id);
     const diff = BA.EvaDts.compare(ancien, audit);
-    const nv = BA.EvaDts.nouveautes(ancien ? ancien.errors : null, audit.errors);
+    // v5.37 : événements comparés à la mémoire de la machine (voir BA.Reel.suiviEvenements)
+    const s0 = BA.Store.get(), mx = s0 ? pick(s0, r) : null;
+    const suivi = BA.Reel.suiviEvenements(mx && mx.evm, ancien ? ancien.errors : null, audit.errors, BA.Reel.relevePartiel(analyse.raw));
+    const nv = suivi.nv;
     const nouveaux = diff.baseline ? 0 : nv.eva.length + nv.fas.length + nv.pow.length + nv.activations.length;
     const nouvellesTemps = diff.baseline ? tempsAudit(audit) : nv.temp;
     const appliquer = !diff.baseline && !diff.anomalies && !diff.identique;
@@ -150,7 +153,7 @@ window.BA = window.BA || {};
       if (!go) return { message: t("rs_cancelled"), annule: true };
     }
     if (diff.identique && !nouveaux && !nouvellesTemps.length) {
-      BA.Store.update(s => { const x = pick(s, r); if (x) { BA.Reel.touch(s, x.num, tm, source); BA.Reel.setTotals(s, x.num, audit, tm); } });
+      BA.Store.update(s => { const x = pick(s, r); if (x) { BA.Reel.touch(s, x.num, tm, source); BA.Reel.setTotals(s, x.num, audit, tm); x.evm = suivi.mem; } });
       return { message: t("rs_msg_same"), identique: true };
     }
     audit.source = source;
@@ -158,7 +161,7 @@ window.BA = window.BA || {};
     audit.delta_value = appliquer ? diff.deltaValue : null;
     await sauverAudit(m, audit);          // d'abord le relevé (point de départ du suivant), ensuite les ventes
     const x0 = { t: tm, src: source, analyse: lite, audit, ancien: ancien ? { total_count: ancien.total_count } : null, diff, nv };
-    const res = BA.Store.update(s => { const x = pick(s, r); return x ? BA.Reel.applyAudit(s, x.num, x0) : { message: t("rs_err_missing") }; });
+    const res = BA.Store.update(s => { const x = pick(s, r); if (x) x.evm = suivi.mem; return x ? BA.Reel.applyAudit(s, x.num, x0) : { message: t("rs_err_missing") }; });
     return res || {};
   }
 

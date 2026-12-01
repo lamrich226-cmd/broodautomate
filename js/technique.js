@@ -418,17 +418,30 @@ window.BA = window.BA || {};
     a.href = URL.createObjectURL(b); a.download = nom; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
+  // v5.36.4 : la copie contient tout ce qui ne se retrouve pas ailleurs : l'état de l'appli (machines, pains chargés et mis,
+  // ventes par jour, journal, réglages, archives), les relevés des machines, les alertes envoyées, la liste des boîtiers
+  // (SANS leur clé secrète) et les demandes « Lire maintenant ». Les relevés bruts des boîtiers ne sont pas copiés (purgés après 30 jours).
+  async function lireTable(nom, colonnes, tri) {
+    let rows = [], from = 0;
+    for (;;) {                                                   // par paquets de 1000
+      const r = await sb().from(nom).select(colonnes).order(tri, { ascending: true }).range(from, from + 999);
+      if (r.error) { if (absente(r.error, nom)) return null; throw new Error(r.error.message); }
+      rows = rows.concat(r.data || []); if (!r.data || r.data.length < 1000) break; from += 1000;
+    }
+    return rows;
+  }
   async function copieDonnees(btn) {
     btn.disabled = true; const old = btn.textContent; btn.textContent = "⏳";
     try {
       const out = { app: C.app.name + " v" + C.app.version, date: new Date().toISOString(), etat: BA.Store.get() };
-      let rows = [], from = 0;
-      for (;;) {                                                   // les relevés des machines (historique des totaux), par paquets de 1000
-        const r = await sb().from("audits").select("*").order("id", { ascending: true }).range(from, from + 999);
-        if (r.error) { if (!absente(r.error, "audits")) throw new Error(r.error.message); break; }
-        rows = rows.concat(r.data || []); if (!r.data || r.data.length < 1000) break; from += 1000;
-      }
-      out.audits = rows;
+      out.audits = (await lireTable("audits", "*", "id")) || [];
+      out.alertes_envoyees = (await lireTable("ba_notifications", "id, cle, device_id, machine_id, type, titre, texte, silencieux, cree_at, envoye_at", "id")) || [];
+      out.boitiers = (await lireTable("devices", "id, name, machine_id, last_seen, info, created_at, iccid", "created_at")) || [];   // pas de key_hash : la clé secrète reste dans le boîtier
+      out.demandes_lecture = (await lireTable("ba_demandes", "id, device_id, machine_id, statut, message, cree_at, prise_at, fini_at", "id")) || [];
+      const st = out.etat || {};
+      out.resume = { machines: (st.machines || []).length, evenements: (st.events || []).length, journal: (st.journal || []).length,
+        jours: Object.keys(st.daily || {}).length, remplir: (st.interventions || []).length, releves: out.audits.length,
+        alertes_envoyees: out.alertes_envoyees.length, boitiers: out.boitiers.length, demandes: out.demandes_lecture.length };
       dl("broodautomate-copie-" + new Date().toISOString().slice(0, 10) + ".json", JSON.stringify(out));
       btn.textContent = "✅ " + t("tq_c_copied");
     } catch (e) { btn.textContent = "⚠️ " + (e.message || e); }

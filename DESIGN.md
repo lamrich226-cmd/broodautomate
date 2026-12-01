@@ -113,6 +113,11 @@ Posée **par-dessus** `css/app.css` : retirer les 2 lignes `design-v534` des deu
 
 **Vérifié** : `tests/v5360.mjs`, `tests/sql/v5360.test.mjs`, `tests/ingest/ventes.test.mts`, `tests/ingest/ventes-flux.test.mts` (données inventées, rien de réel touché).
 
+## v5.37.0 (publiée le 01/12/2026) : relevés allégés du boîtier v1.7, copie de secours complète
+- Rien ne change à l'écran pour les ventes, le stock, les alertes ni la porte : avec les relevés allégés du boîtier v1.7, l'appli montre exactement la même chose qu'avec des relevés complets (`tests/v5370.mjs` compare les deux mondes dans la vraie appli). Seule différence voulue : la température affichée est la plus récente.
+- Technique → Journal → « Voir » (explication ligne par ligne) : la ligne `MA5*BOITIER*PARTIEL` est traduite (« Relevé ALLÉGÉ par le boîtier : seuls les événements nouveaux ou changés sont joints… »).
+- Technique → Système → « Copie des données » : le texte dit ce que contient la copie (machines, pains chargés et mis, ventes, journal, alertes, relevés, boîtiers sans leurs clés) et où la garder (endroit privé, jamais GitHub) ; FR / NL / EN. Même bouton, même fichier `broodautomate-copie-AAAA-MM-JJ.json`.
+
 ## v5.36.3 (publiée le 28/11/2026) : vieux Remplir aux archives
 - Rien ne change à l'écran : seule la façon de ranger les données sur le serveur change (les Remplir terminés depuis plus de 7 jours dans une 3e ligne « arch »). `tests/v5363.mjs` compare le texte de 18 pages (admin et opérateur) avant et après le rangement : identiques au caractère près.
 
