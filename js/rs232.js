@@ -159,7 +159,9 @@ window.BA = window.BA || {};
     audit.source = source;
     audit.delta_count = appliquer ? diff.deltaCount : null;
     audit.delta_value = appliquer ? diff.deltaValue : null;
-    await sauverAudit(m, audit);          // d'abord le relevé (point de départ du suivant), ensuite les ventes
+    // d'abord le relevé (point de départ du suivant), ensuite les ventes. v5.38 : un fichier de clé USB aux compteurs plus bas
+    // que le dernier relevé (vieux fichier) n'est PAS gardé comme point de départ (sinon le relevé suivant recompterait des ventes)
+    if (!(source === "usb" && diff.anomalies)) await sauverAudit(m, audit);
     const x0 = { t: tm, src: source, analyse: lite, audit, ancien: ancien ? { total_count: ancien.total_count } : null, diff, nv };
     const res = BA.Store.update(s => { const x = pick(s, r); if (x) x.evm = suivi.mem; return x ? BA.Reel.applyAudit(s, x.num, x0) : { message: t("rs_err_missing") }; });
     return res || {};

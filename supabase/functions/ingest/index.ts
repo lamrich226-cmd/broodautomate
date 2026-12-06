@@ -527,7 +527,10 @@ Deno.serve(async (req: Request) => {
     rid = Number(d3 && d3[0] && d3[0].id) || 0;
   }
 
-  // Notifications : jamais une raison de refuser l'envoi du boîtier (si la table n'existe pas encore, on continue)
+  // Notifications : jamais une raison de refuser l'envoi du boîtier (si la table n'existe pas encore, on continue).
+  // v5.38 : elles partent APRÈS la réponse au boîtier (EdgeRuntime.waitUntil) : le boîtier n'attend plus les services de
+  // notification (Google, Apple) ; sans EdgeRuntime (essais), comme avant.
+  const notifications = async () => {
   try {
     await notifierReleve(boitier, lecture.evs);
     // v5.36.0 : ventes et ruptures de pain (seulement les lectures complètes du boîtier, pas les envois partiels de la machine)
@@ -547,5 +550,10 @@ Deno.serve(async (req: Request) => {
     }
     await envoyerEnAttente();
   } catch (e) { console.error("notifications", e); }
+  };
+  // deno-lint-ignore no-explicit-any
+  const er = (globalThis as any).EdgeRuntime;
+  if (er && typeof er.waitUntil === "function") er.waitUntil(notifications());
+  else await notifications();
   return reponse({ ok: true, t });
 });

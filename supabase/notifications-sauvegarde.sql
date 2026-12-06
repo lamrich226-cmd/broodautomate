@@ -83,9 +83,10 @@ create or replace function public.ba_boitier(k text, fait bigint default 0, ok b
 
 -- ============================================================
 -- RESTAURER une copie (seulement avec Claude, après avoir fermé tous les écrans Broodautomate) :
--- 1) voir les copies :  select jour, ligne, cree_at from public.ba_state_backup order by jour desc;
--- 2) remettre celle d'un jour (remplace AAAA-MM-JJ) :
---    update public.ba_state s set data = b.data, version = s.version + 1, updated_at = now() from public.ba_state_backup b where b.jour = 'AAAA-MM-JJ' and b.ligne = s.id;
+-- 1) voir les copies :  select jour, count(*) as lignes, max(cree_at) from public.ba_state_backup group by jour order by jour desc;
+-- 2) remettre celle d'un jour (remplace AAAA-MM-JJ) — v5.38 : TOUTES ses lignes (main, hist, arch, alertes « evts », jours du
+--    journal « jAAAA-MM-JJ »), y compris celles effacées depuis :
+--    insert into public.ba_state (id, version, data, updated_at) select b.ligne, 1, b.data, now() from public.ba_state_backup b where b.jour = 'AAAA-MM-JJ' on conflict (id) do update set data = excluded.data, version = public.ba_state.version + 1, updated_at = now();
 --
 -- ARRÊTER les tâches automatiques (une commande à la fois) :
 -- select cron.unschedule('ba-copie-nuit');

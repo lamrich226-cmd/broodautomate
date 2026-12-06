@@ -40,7 +40,7 @@ const etat = { v: 1, hv: 2, seq: 9000, real: { v: 5, created: NOW - 90 * DAY }, 
 
 (async () => {
   console.log("== 0. Fichiers");
-  ok("version 5.37.0 partout (config, sw, index, operateur) — la copie de secours (v5.36.4) est publiée avec la v5.37.0", /version: "5\.37\.0"/.test(lire("js/config.js")) && /v5\.37\.0/.test(lire("sw.js")) && !/\?v=5\.36\./.test(lire("index.html") + lire("operateur.html")));
+  ok("version 5.38.0 partout (config, sw, index, operateur) — la copie de secours (v5.36.4) est publiée avec la v5.37.0", /version: "5\.38\.0"/.test(lire("js/config.js")) && /v5\.38\.0/.test(lire("sw.js")) && !/\?v=5\.37\./.test(lire("index.html") + lire("operateur.html")));
   await new Promise(r => srv.listen(0, r));
   const URL0 = "http://127.0.0.1:" + srv.address().port + "/";
   const fake = new FakeSupabase({ boitiers: true, users: [{ id: "11111111-2222-3333-4444-555555555555", email: "amor@test.be", password: "Secret-123" }] });

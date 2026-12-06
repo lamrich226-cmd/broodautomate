@@ -23,7 +23,7 @@ const T: Record<string, any[]> = { ba_udp_morceaux: [], ba_udp_faits: [], device
 class Q { t: string; op = "select"; p: any = null; f: ((r: any) => boolean)[] = []; one = false; conflict = "";
   constructor(t: string) { this.t = t; }
   update(p: any) { this.op = "update"; this.p = p; return this; } in(k: string, vs: any[]) { this.f.push(r => vs.includes(r[k])); return this; }
-  select() { return this; } insert(p: any) { this.op = "insert"; this.p = p; return this; } upsert(p: any, o: any) { this.op = "upsert"; this.p = p; this.conflict = o.onConflict; return this; } delete() { this.op = "delete"; return this; }
+  cnt = false; select(_c?: string, o?: any) { if (o && o.count) this.cnt = true; return this; } insert(p: any) { this.op = "insert"; this.p = p; return this; } upsert(p: any, o: any) { this.op = "upsert"; this.p = p; this.conflict = o.onConflict; return this; } delete() { this.op = "delete"; return this; }
   eq(k: string, v: any) { this.f.push(r => r[k] === v); return this; } lt(k: string, v: any) { this.f.push(r => String(r[k]) < String(v)); return this; } maybeSingle() { this.one = true; return this; }
   gte(k: string, v: any) { this.f.push(r => r[k] != null && String(r[k]) >= String(v)); return this; } limit(n: number) { this.lim = n; return this; }
   order(k: string, o: any) { this.tri = { k, asc: !(o && o.ascending === false) }; return this; } lim = 0; tri: any = null;
@@ -34,6 +34,7 @@ class Q { t: string; op = "select"; p: any = null; f: ((r: any) => boolean)[] = 
     if (this.op === "delete") { T[this.t] = tab.filter(r => !m.includes(r)); return res({ error: null }); }
     if (this.op === "insert") { const keys = Object.keys(this.p).filter(k => k === "iccid" || k === "seq"); if (tab.some(r => keys.every(k => r[k] === this.p[k]))) return res({ error: { message: "doublon" } }); tab.push({ fait_at: new Date().toISOString(), ...this.p }); return res({ error: null }); }
     if (this.op === "upsert") { const ks = this.conflict.split(","); const i = tab.findIndex(r => ks.every(k => r[k] === this.p[k])); const ligne = { recu_at: new Date().toISOString(), ...this.p }; if (i >= 0) tab[i] = ligne; else tab.push(ligne); return res({ error: null }); }
+    if (this.cnt) return res({ count: m.length, data: null, error: null });
     return res({ data: this.one ? (m[0] ?? null) : m, error: null }); } }
 (globalThis as any).__fake = { createClient: () => ({ from: (t: string) => new Q(t) }) };
 const env: Record<string, string> = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SECRET_KEYS: '{"default":"sb_secret_x"}', INGEST_UDP_SECRET: SECRET };

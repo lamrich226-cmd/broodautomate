@@ -95,6 +95,67 @@ window.BA = window.BA || {};
     it.seen = s.now;
     return it;
   }
+  // v5.38 : une étape faite sur place SANS RÉSEAU (le téléphone a affiché « fait ») est refaite au retour du réseau sur la
+  // version de la base. Si, entre-temps, ce Remplir a été ANNULÉ sur un autre appareil, l'étape était refusée sans rien dire et
+  // le pain chargé (ou retiré) disparaissait du stock alors qu'il est vraiment dans la machine (ou dehors). Maintenant le
+  // geste fait sur place est GARDÉ (hors du Remplir) et une alerte demande de faire un inventaire au prochain passage.
+  // s.__rejeu est posé par BA.Store seulement pendant qu'une modification est refaite sur une version plus récente.
+  function annuleAilleurs(s, itId) {
+    if (!s.__rejeu) return null;
+    const it = s.interventions.find(x => x.id === itId);
+    return it && (it.status === "cancelled" || it.status === "partial") ? it : null;
+  }
+  function chargementGarde(s, itId, loads, deliveryMs) {
+    const it = annuleAilleurs(s, itId); if (!it) return false;
+    const m = M.machine(s, it.num); if (!m) return false;
+    const P = s.settings.purchase || {};
+    let n = 0, cost = 0;
+    const sels = [];
+    m.sels.forEach(sel => {
+      let parts = loads ? loads[sel.n] : 0;
+      if (!Array.isArray(parts)) parts = [{ qty: parts || 0, date: deliveryMs }];
+      let room = sel.cap - M.qty(sel), q = 0;
+      parts.forEach(p => {
+        if (!p) return;
+        const v = Number(p.qty), k = isFinite(v) ? Math.max(0, Math.min(room, Math.round(v))) : 0;
+        if (k <= 0) return;
+        const d = isFinite(p.date) ? p.date : isFinite(deliveryMs) ? deliveryMs : s.now;
+        sel.lots.push({ id: s.seq++, qty: k, date: d, kept: false });
+        M.log(s, { k: "load", n: m.num, s: sel.n, y: sel.type, q: k, l: d, it: it.id, st: 3, x: "gardé (Remplir annulé ailleurs)" });
+        room -= k; q += k;
+      });
+      if (q > 0) { M.sortLots(sel); n += q; cost += q * (P[sel.type] || 0); sels.push(sel.n); }
+    });
+    if (!n) return false;
+    M.addDaily(s, s.now, m.num, { l: n, c: Math.round(cost * 100) / 100 });
+    it.garde = Object.assign({}, it.garde, { load: n, at: s.now });
+    M.addEvent(s, m.num, "LOAD_KEPT", { n, sels, key: "lk" + it.id });
+    M.stockAlerts(s, m, []);
+    return true;
+  }
+  function retraitGarde(s, itId, rows, mode) {
+    const it = annuleAilleurs(s, itId); if (!it || mode === "none") return false;
+    const m = M.machine(s, it.num); if (!m) return false;
+    let n = 0;
+    const sels = [];
+    (rows || []).forEach(r => {
+      const { sel, lot, i } = findLot(m, r.sel, r.lotId);
+      const want = Number(r.removed);
+      if (!lot || !isFinite(want) || want <= 0) return;
+      const k = Math.max(0, Math.min(lot.qty, Math.round(want)));
+      if (!k) return;
+      lot.qty -= k; n += k;
+      M.log(s, { k: "rm", n: m.num, s: sel.n, y: sel.type, q: k, l: lot.date, r: "old", it: it.id, st: 2, x: "gardé (Remplir annulé ailleurs)" });
+      if (lot.qty <= 0) sel.lots.splice(i, 1);
+      if (sels.indexOf(sel.n) < 0) sels.push(sel.n);
+    });
+    if (!n) return false;
+    M.addDaily(s, s.now, m.num, { x: n });
+    it.garde = Object.assign({}, it.garde, { rem: n, at: s.now });
+    M.addEvent(s, m.num, "REMOVAL_KEPT", { n, sels, key: "rk" + it.id });
+    M.stockAlerts(s, m, []);
+    return true;
+  }
   // Défaire une étape par ÉCARTS : ce qu'elle a retiré est remis, ce qu'elle a ajouté est enlevé. Les ventes arrivées
   // pendant le Remplir restent comptées (avant : le stock d'avant était recopié et ces ventes disparaissaient du stock).
   const sameMin = (a, b) => Math.floor(a / M.MIN) === Math.floor(b / M.MIN);
@@ -268,6 +329,16 @@ window.BA = window.BA || {};
 
     // ---------- Alertes ----------
     TRASH_DAYS,
+    // v5.38 : « ✔ Réglée » : l'admin dit qu'une alerte encore active est réglée (une erreur que la machine garde « active » dans
+    // son journal, horloge arrêtée, ne se règle jamais toute seule). Elle passe dans « Résolues », avec la date.
+    resolveEvent(id) {
+      return Store.update(s => {
+        const e = s.events.find(x => x.id === Number(id));
+        if (!e || e.resolved) return false;
+        e.resolved = true; e.resolvedAt = s.now; e.resolvedBy = M.who();
+        return true;
+      });
+    },
     archiveEvent(id, value) {
       Store.update(s => { const e = s.events.find(x => x.id === Number(id)); if (e) e.archived = !!value; });
     },
@@ -688,7 +759,7 @@ window.BA = window.BA || {};
     // « Remplir ») n'est pas encore obligatoire : s'il reste, il garde sa date « gardé le » (pas de nouveau sursis).
     applyRemoval(itId, rows, mode) {
       return Store.update(s => {
-        const it = itOpen(s, itId, 2); if (!it) return false;
+        const it = itOpen(s, itId, 2); if (!it) return retraitGarde(s, itId, rows, mode);
         const m = M.machine(s, it.num); if (!m) return false;
         let total = 0;
         const und = [];            // v5.34.4 : pour défaire par écarts (voir undoRemoval)
@@ -727,7 +798,7 @@ window.BA = window.BA || {};
     // ou { sélection: [ { qty, date }, ... ] } (plusieurs dates de livraison pour une même sélection)
     applyLoad(itId, loads, deliveryMs) {
       return Store.update(s => {
-        const it = itOpen(s, itId, 3); if (!it) return false;
+        const it = itOpen(s, itId, 3); if (!it) return chargementGarde(s, itId, loads, deliveryMs);
         const m = M.machine(s, it.num); if (!m) return false;
         const P = s.settings.purchase;
         let n = 0, cost = 0;

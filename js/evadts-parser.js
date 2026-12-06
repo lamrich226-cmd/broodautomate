@@ -456,16 +456,30 @@ BA.EvaDts = {
     const deltaCount = Number(nouveau.total_count) - Number(ancien.total_count);
     const deltaValue = Math.round((Number(nouveau.total_value) - Number(ancien.total_value)) * 100) / 100;
 
+    // v5.38 : point de départ fait des seuls TOTAUX (le relevé de départ a disparu, ou relevé de départ sans détail par
+    // sélection) : les ventes sont comptées sans sélection — jamais les compteurs de chaque sélection depuis la mise en service
+    // (le 04/12 : 14 167 fausses ventes)
+    if (ancien.totalsOnly || !(ancien.selections || []).length) {
+      const bas = deltaCount < 0 || deltaValue < 0;
+      return { baseline: false, deltaCount, deltaValue, parSelection: [], anomalies: bas,
+               ecartSelections: bas ? 0 : Math.max(0, deltaCount),
+               identique: !bas && deltaCount === 0 && deltaValue === 0, totalsOnly: true };
+    }
+
     const avant = {};
     (ancien.selections || []).forEach(s => { avant[String(s.selection)] = s; });
 
     const parSelection = [];
+    const nouvelles = [];          // v5.38 : sélections absentes du relevé de départ (voir plus bas)
     let anomalies = deltaCount < 0 || deltaValue < 0;
-    let somme = 0;
+    let somme = 0, horsDepart = 0;
 
     (nouveau.selections || []).forEach(s => {
       const a = avant[String(s.selection)];
-      const d = Number(s.sold || 0) - Number(a ? a.sold || 0 : 0);
+      // v5.38 : sélection absente du relevé de départ : son compteur (souvent depuis la mise en service) n'est PAS une vente ;
+      // l'appli décide (BA.Reel.applyAudit) : compté seulement s'il tient dans la place de la sélection
+      if (!a) { const n = Number(s.sold || 0); if (n > 0) { nouvelles.push({ selection: s.selection, sold: n, value: s.value != null ? Number(s.value) : null }); horsDepart += n; } return; }
+      const d = Number(s.sold || 0) - Number(a.sold || 0);
       if (d < 0) anomalies = true;
       if (d !== 0) {
         const dv = (s.value != null && a && a.value != null)
@@ -480,9 +494,10 @@ BA.EvaDts = {
       deltaCount,
       deltaValue,
       parSelection,
+      nouvelles,
       anomalies,
-      ecartSelections: anomalies ? 0 : deltaCount - somme,   // ventes sans sélection identifiée
-      identique:  !anomalies && deltaCount === 0 && deltaValue === 0 && parSelection.length === 0
+      ecartSelections: anomalies ? 0 : Math.max(0, deltaCount - somme - horsDepart),   // ventes sans sélection identifiée
+      identique:  !anomalies && deltaCount === 0 && deltaValue === 0 && parSelection.length === 0 && nouvelles.length === 0
     };
   },
 

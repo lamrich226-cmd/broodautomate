@@ -176,12 +176,22 @@ window.BA = window.BA || {};
     const g = m.g4 || {};
     const last = await lastAudit(m.id);
     const lastT = last ? Date.parse(last.imported_at || last.created_at || "") || 0 : 0;
+    // v5.38 : un relevé (câble, clé USB, copie) aux compteurs PLUS BAS que les derniers totaux connus de la machine n'est jamais
+    // un point de départ (vieux fichier de clé USB, relevé d'une autre machine) : sinon le relevé suivant recompte des ventes
+    const fiable = a => !!a && !(m.tot && m.tot.n != null && Number(a.total_count) < Number(m.tot.n));
     if (g.base && /^r\d+$/.test(g.base)) {
-      if (last && last.source !== "4g" && lastT > (g.at || 0)) return last;
+      if (last && last.source !== "4g" && lastT > (g.at || 0) && fiable(last)) return last;
       const a = await reportAudit(Number(g.base.slice(1)));
       if (a) return a;
+      // v5.38 : le relevé de départ a disparu (effacé avec un boîtier, ménage…). On ne prend PAS le dernier relevé de la table
+      // « audits » à sa place (le 04/12, c'était celui d'une autre machine : 14 167 fausses ventes) : on repart des TOTAUX
+      // gardés dans la machine. Les ventes depuis sont comptées sans sélection, au bon montant.
+      if (m.tot && m.tot.n != null && isFinite(Number(m.tot.n))) {
+        return { totalsOnly: true, total_count: Number(m.tot.n), total_value: Number(m.tot.v) || 0, selections: [], errors: null };
+      }
+      return null;
     }
-    return last;
+    return fiable(last) ? last : null;
   }
 
   // Le relevé contient-il toutes les sélections du relevé de départ, avec des totaux qui n'ont pas baissé ?
@@ -248,21 +258,46 @@ window.BA = window.BA || {};
       BA.Store.update(s => { const x = pick(s); if (!x || !free(x)) return; BA.Reel.applyEvents(s, x.num, { t: tm, src: "4g", analyse: lite }); x.g4 = Object.assign({}, x.g4, { rid: R.id }); }, false, { derived: true });
       return "ok";
     }
-    const diff = BA.EvaDts.compare(ancien, audit);
+    let diff = BA.EvaDts.compare(ancien, audit);
+    // v5.38 : compteurs PLUS BAS que le relevé de départ : vieux relevé arrivé en retard (morceau UDP réessayé, renvoi par HTTPS)
+    // ou relevé d'une autre machine (boîtier déplacé). Avant, ce relevé devenait le point de départ et le relevé suivant recomptait
+    // des ventes (le 04/12 : 14 167 fausses ventes). Maintenant il est IGNORÉ (ni ventes, ni stock, ni totaux, ni copie « audits »).
+    // Seulement si les compteurs restent plus bas sur 3 relevés et au moins 6 h (machine vraiment remise à zéro), le dernier
+    // devient le nouveau point de départ, sans compter de ventes pour l'écart.
+    let reset = null;
+    if (diff.anomalies && !diff.baseline && ancien) {
+      const b0 = g0.bas && typeof g0.bas === "object" ? g0.bas : null;
+      const suite = !!b0 && Number(audit.total_count) >= Number(b0.tot);          // la série plus basse continue (compteurs qui remontent)
+      const bas = suite ? { n: (Number(b0.n) || 1) + 1, t0: Number(b0.t0) || tm, tot: Number(audit.total_count) } : { n: 1, t0: tm, tot: Number(audit.total_count) };
+      if (bas.n >= 3 && tm - bas.t0 >= 6 * 3600000) {
+        reset = { a: ancien.total_count, b: audit.total_count, h: Math.round((tm - bas.t0) / 360000) / 10 };
+        diff = BA.EvaDts.compare(null, audit);                    // traité comme un premier relevé : aucune vente pour l'écart
+      } else {
+        BA.Store.update(s => {
+          const x = pick(s); if (!x || !free(x)) return;
+          BA.Reel.compteursBas(s, x.num, { a: ancien.total_count, b: audit.total_count, n: bas.n, serie: bas.t0 });
+          x.g4 = Object.assign({}, x.g4, { rid: R.id, bas });
+        }, false, { derived: true });
+        return "ok";
+      }
+    }
     // v5.37 : événements comparés à la mémoire de la machine (relevés allégés du boîtier v1.7 : « MA5*BOITIER*PARTIEL »)
-    const suivi = BA.Reel.suiviEvenements(m0.evm, ancien ? ancien.errors : null, audit.errors, BA.Reel.relevePartiel(R.raw));
+    const suivi = BA.Reel.suiviEvenements(reset ? null : m0.evm, reset || !ancien ? null : ancien.errors, audit.errors, BA.Reel.relevePartiel(R.raw));
     const nv = suivi.nv;
     const nouveaux = diff.baseline ? 0 : nv.eva.length + nv.fas.length + nv.pow.length + nv.activations.length;
     const temps = diff.baseline ? (audit.errors || []).filter(e => e.type === "temp") : nv.temp;
-    const appliquer = !diff.baseline && !diff.anomalies && !diff.identique;
+    const verdict = BA.Reel.plausibilite(m0, diff, tm);
+    const appliquer = !diff.baseline && !diff.anomalies && !diff.identique && !(verdict && !verdict.ok);
     const same = diff.identique && !nouveaux && !temps.length;
     audit.source = "4g";
     audit.delta_count = appliquer ? diff.deltaCount : null;
     audit.delta_value = appliquer ? diff.deltaValue : null;
-    const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien ? { total_count: ancien.total_count } : null, diff, nv };
+    const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien && !reset ? { total_count: ancien.total_count } : null, diff, nv };
     let fait = false;
     BA.Store.update(s => {
       const x = pick(s); if (!x || !free(x)) return;
+      if (reset) BA.Reel.nouveauDepart(s, x.num, Object.assign({ t: tm }, reset));
+      else BA.Reel.compteursOk(s, x.num);                          // v5.38 : relevés de nouveau normaux
       if (same) { BA.Reel.touch(s, x.num, tm, "4g"); BA.Reel.setTotals(s, x.num, audit, tm); }      // v5.13 : le total est mis à jour même sans vente
       else BA.Reel.applyAudit(s, x.num, x0);
       BA.Model.resolveEvents(s, x.num, "BOX_WRONG");
@@ -278,21 +313,39 @@ window.BA = window.BA || {};
     return "ok";
   }
 
-  // Relevés pas encore traités, machine par machine, dans l'ordre
+  // Relevés pas encore traités, dans l'ordre d'arrivée.
+  // v5.38 : UNE seule demande pour toutes les machines, chacune depuis SON dernier relevé traité (avant : une demande par
+  // machine, toutes les minutes, même sans rien de nouveau : 33 demandes par minute avec 32 machines). Par paquets de 25.
+  const LOT_RELEVES = 25;
+  const valFiltre = v => '"' + String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';    // valeur entre guillemets (tirets, points…)
+  function filtreReleves(ids, vus, partis) {
+    const ms = machines(), conds = [];
+    ids.forEach(id => {
+      if (partis.has(id)) return;
+      const m = ms.find(x => x.id === id); if (!m) return;
+      const since = Math.max(Math.floor(Number(m.g4 && m.g4.rid) || 0), vus.get(id) || 0);
+      conds.push("and(machine_id.eq." + valFiltre(id) + ",id.gt." + since + ")");
+    });
+    return conds.join(",");
+  }
   async function processReports() {
     const ids = [...new Set(devices.map(d => d.machine_id))];
+    const vus = new Map(), partis = new Set();      // dernier relevé vu dans ce tour (toujours en avant) ; machines retirées
     let n = 0;
-    for (const id of ids) {
-      for (let tour = 0; tour < 20; tour++) {
-        const m = machines().find(x => x.id === id);
-        if (!m) break;
-        const since = (m.g4 && m.g4.rid) || 0;
-        const res = await sb().from("device_reports").select("*").eq("machine_id", id).gt("id", since).order("id", { ascending: true }).limit(10);
-        if (res.error) throw new Error(res.error.message);
-        const list = res.data || [];
-        for (const R of list) { const r = await applyReport(id, R); if (r === "ok") n++; if (r === "gone") break; }
-        if (list.length < 10) break;
+    for (let tour = 0; tour < 20; tour++) {
+      const filtre = filtreReleves(ids, vus, partis);
+      if (!filtre) break;
+      const res = await sb().from("device_reports").select("*").or(filtre).order("id", { ascending: true }).limit(LOT_RELEVES);
+      if (res.error) throw new Error(res.error.message);
+      const list = res.data || [];
+      for (const R of list) {
+        vus.set(R.machine_id, Math.max(vus.get(R.machine_id) || 0, Number(R.id) || 0));
+        if (partis.has(R.machine_id)) continue;
+        const r = await applyReport(R.machine_id, R);
+        if (r === "ok") n++;
+        if (r === "gone") partis.add(R.machine_id);
       }
+      if (list.length < LOT_RELEVES) break;
     }
     return n;
   }
@@ -749,7 +802,7 @@ window.BA = window.BA || {};
   function start() {
     if (timer || !CLOUD()) return;
     setTimeout(() => refresh(true), 2500);
-    timer = setInterval(() => refresh(false), 60000);
+    timer = setInterval(() => { if (!document.hidden) refresh(false); }, 60000);   // v5.38 : rien n'est téléchargé quand l'appli est cachée
     document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastCheck > 20000) refresh(false); });
     // bouton « Lire maintenant » : onglet Connexion RS232 et page Détails
     document.addEventListener("click", e => {

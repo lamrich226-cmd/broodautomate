@@ -27,8 +27,35 @@ window.BA = window.BA || {};
     READ_FAIL:     { cat: "tech",  level: "warn" },   // lecture par câble impossible
     READ_BAD:      { cat: "tech",  level: "warn" },   // relevé abîmé (contrôle G85 faux)
     SEL_UNKNOWN:   { cat: "stock", level: "warn" },   // vente sur une sélection absente de Produits / Stock
-    SELS_FROM_MACHINE: { cat: "stock", level: "info" } // v5.33.1 : sélections créées d'après la machine (1re connexion)
+    SELS_FROM_MACHINE: { cat: "stock", level: "info" }, // v5.33.1 : sélections créées d'après la machine (1re connexion)
+    // v5.38 : relevés douteux et conflits de Remplir (rien n'est perdu ni compté deux fois : l'admin est prévenu)
+    COUNTERS_RESET:    { cat: "tech",     level: "info" },  // compteurs restés plus bas : nouveau point de départ (machine remise à zéro)
+    SALES_IMPLAUSIBLE: { cat: "business", level: "warn" },  // trop de ventes pour le temps écoulé / la place : rien compté
+    SEL_NEW_START:     { cat: "stock",    level: "info" },  // sélection absente du relevé de départ : son compteur = point de départ
+    LOAD_KEPT:         { cat: "stock",    level: "warn" },  // chargement fait pendant qu'un autre appareil annulait le Remplir : gardé
+    REMOVAL_KEPT:      { cat: "stock",    level: "warn" }   // retrait fait pendant qu'un autre appareil annulait le Remplir : gardé
   });
+
+  // ---------------- v5.38 : contrôle de bon sens des ventes d'un relevé ----------------
+  // Une machine ne peut pas vendre plus que ce qu'elle contient (somme des places) plus deux remplissages par jour écoulé, ni
+  // plus d'une vente toutes les 15 secondes. Au-delà, le relevé ne vient pas de cette machine (boîtier déplacé) ou le point de
+  // départ est faux (le 04/12 : 14 167 « ventes ») : rien n'est compté. depuis = ms écoulées depuis le relevé précédent accepté.
+  const SEC_PAR_VENTE = 15;
+  function bornesVentes(m, depuis) {
+    const capa = (m.sels || []).reduce((a, x) => a + Math.max(0, Number(x.cap) || 0), 0) || 100;
+    if (!(depuis >= 0)) return { capa, borne: capa * 3 + 10 };
+    const parPlace = Math.ceil(capa * (1 + 2 * depuis / DAY)) + 10;
+    const parRythme = Math.ceil(depuis / 1000 / SEC_PAR_VENTE) + 5;
+    return { capa, borne: Math.min(parPlace, parRythme) };
+  }
+  // diff = BA.EvaDts.compare(...) ; t = heure du relevé ; renvoie null (rien à juger) ou { ok, n, borne, capa, h }
+  function plausibilite(m, diff, t) {
+    if (!m || !diff || diff.baseline || diff.anomalies || diff.identique || !(diff.deltaCount > 0)) return null;
+    const avant = m.tot && Number(m.tot.t) > 0 ? Number(m.tot.t) : null;
+    const depuis = avant != null ? Math.max(0, t - avant) : NaN;
+    const b = bornesVentes(m, depuis);
+    return { ok: diff.deltaCount <= b.borne, n: diff.deltaCount, borne: b.borne, capa: b.capa, h: isFinite(depuis) ? Math.round(depuis / H * 10) / 10 : null };
+  }
 
   const DOOR_OPEN_CODE = "EGS", DOOR_CLOSED_CODE = "EGT";
   const ERR_H = () => Math.max(1, Number(C.machineErrorHours) || 6) * H;
@@ -353,6 +380,32 @@ window.BA = window.BA || {};
 
   const Reel = {
     machineMs, addSpan,
+    plausibilite, bornesVentes,
+
+    // v5.38 : relevé 4G aux compteurs plus bas que le relevé de départ (vieux relevé arrivé en retard, ou relevé d'une autre
+    // machine : boîtier déplacé). Il est ignoré : ni ventes, ni stock, ni totaux, ni événements, ni point de départ.
+    // Une seule alerte par série (clé de la série), active tant que les relevés restent plus bas (machine en « erreur »).
+    compteursBas(s, num, o) {
+      const m = M.machine(s, num); if (!m) return null;
+      const ev = M.addEvent(s, m.num, "COUNTERS_DOWN", { a: o.a, b: o.b, n: 1, ignore: true, key: "bas" + o.serie });
+      if (ev && typeof ev === "object" && ev.data && ev.data.ignore) {
+        ev.data = Object.assign({}, ev.data, { b: o.b, n: Math.max(1, Number(o.n) || 1) });
+      }
+      return ev;
+    },
+    // relevés de nouveau normaux (compteurs pas plus bas que le départ) : l'alerte de la série est réglée
+    compteursOk(s, num) {
+      const m = M.machine(s, num); if (!m) return;
+      M.resolveEvents(s, m.num, "COUNTERS_DOWN", e => !!(e.data && e.data.ignore));
+    },
+    // compteurs restés plus bas (3 relevés, 6 h au moins) : la machine a vraiment été remise à zéro → nouveau point de départ
+    // (appelé avec un relevé traité comme le premier : aucune vente comptée pour l'écart)
+    nouveauDepart(s, num, o) {
+      const m = M.machine(s, num); if (!m) return;
+      Reel.compteursOk(s, num);
+      const ev = M.addEvent(s, m.num, "COUNTERS_RESET", { a: o.a, b: o.b, h: o.h, key: "r" + o.t });
+      if (ev && !ev.resolved) { ev.resolved = true; ev.resolvedAt = s.now; }
+    },
 
     portesPlan,
     portes(s, list) {
@@ -382,17 +435,27 @@ window.BA = window.BA || {};
       const m = M.machine(s, num); if (!m) return { message: "machine introuvable", ventes: 0 };
       const { diff, nv, audit, analyse } = x;
       const prevTot = m.tot ? Object.assign({}, m.tot) : null;        // v5.13 : totaux du relevé d'avant (carte / espèces par jour)
+      // v5.38 : contrôle de bon sens AVANT tout (voir plausibilite) ; fichier de clé USB plus ancien que ce que l'appli connaît
+      const verdict = plausibilite(m, diff, x.t);
+      const impossible = !!verdict && !verdict.ok;
+      const vieuxUsb = x.src === "usb" && !!diff.anomalies;
       seen(s, m, x.t, x.src);
-      selsMachine(s, m, audit, x.t);                                  // v5.33.1 : sélections (1re connexion) et prix de la machine
+      if (!impossible && !vieuxUsb) selsMachine(s, m, audit, x.t);   // v5.33.1 : sélections (1re connexion) et prix de la machine
       // température : la plus récente
-      const temps = (audit.errors || []).filter(e => e.type === "temp")
+      const temps = impossible || vieuxUsb ? [] : (audit.errors || []).filter(e => e.type === "temp")
         .sort((a, b) => BA.EvaDts.cleDate(b.date, b.time).localeCompare(BA.EvaDts.cleDate(a.date, a.time)));
       if (temps[0]) m.temp = Number(temps[0].c);
-      if (x.src !== "usb") doorState(s, m, analyse.events);     // clé USB : fichier exporté porte ouverte, importé plus tard
-      closeFinished(s, m, analyse.events);
+      if (!impossible) {
+        if (x.src !== "usb") doorState(s, m, analyse.events);     // clé USB : fichier exporté porte ouverte, importé plus tard
+        closeFinished(s, m, analyse.events);
+      }
 
       let ventes = 0, valeur = 0;
-      const appliquer = !diff.baseline && !diff.anomalies && !diff.identique;
+      const appliquer = !diff.baseline && !diff.anomalies && !diff.identique && !impossible;
+      if (impossible) {
+        // v5.38 : rien n'est compté ; ce relevé devient le nouveau point de départ ; l'admin est prévenu (alerte active)
+        M.addEvent(s, m.num, "SALES_IMPLAUSIBLE", { n: verdict.n, h: verdict.h, cap: verdict.capa, max: verdict.borne, key: "i" + x.t });
+      }
       if (diff.baseline) {
         const ev = M.addEvent(s, m.num, "READ_FIRST", { total: audit.total_count, key: "b" + x.t });
         ev.resolved = true; ev.resolvedAt = s.now;
@@ -445,6 +508,19 @@ window.BA = window.BA || {};
           if (!sel) M.addEvent(s, m.num, "SEL_UNKNOWN", { sel: d.selection, qty: d.delta, key: "u" + d.selection });
           else if (M.qty(sel) === 0) vides.add(sel.type);
         });
+        // v5.38 : sélections absentes du relevé de départ : comptées seulement si le compteur tient dans la place de la
+        // sélection (une sélection ajoutée depuis) ; sinon son compteur devient son point de départ (info)
+        (diff.nouvelles || []).forEach(d => {
+          const n = Number(d.selection), sel = Number.isFinite(n) ? M.sel(m, n) : null;
+          if (sel && d.sold <= (Number(sel.cap) || 0)) {
+            const prix = d.value != null && d.value > 0 ? spread(d.sold, d.value) : sel.price != null ? new Array(d.sold).fill(Number(sel.price)) : spread(d.sold, moyen * d.sold);
+            prix.forEach(p => sell(sel, n, p));
+            if (M.qty(sel) === 0) vides.add(sel.type);
+          } else {
+            const ev = M.addEvent(s, m.num, "SEL_NEW_START", { sel: d.selection, n: d.sold, key: "n" + d.selection + "|" + x.t });
+            if (ev && !ev.resolved) { ev.resolved = true; ev.resolvedAt = s.now; }
+          }
+        });
         if (diff.ecartSelections > 0) spread(diff.ecartSelections, moyen * diff.ecartSelections).forEach(p => sell(null, null, p));
         if (ventes) m.lastSale = x.t;
         if (inconnu.length) {     // v5.34.4 : l'alerte retient les sélections concernées (l'inventaire demande de les compter)
@@ -458,7 +534,7 @@ window.BA = window.BA || {};
         // (avant : une alerte par sélection vide, même s'il restait ce pain dans d'autres sélections)
         M.stockAlerts(s, m, [...vides]);
       }
-      if (!diff.baseline) {
+      if (!diff.baseline && !impossible && !vieuxUsb) {
         grouper(sansDoublonFas(nv.eva, nv.fas), e => e.code + "|" + e.date + "|" + e.time).concat(nv.activations).forEach(e => machineEvent(s, m, e));
         grouper(nv.fas, e => e.code + "/" + e.sous + "|" + e.date + "|" + e.time).forEach(e => fasEvent(s, m, e));
         nv.pow.forEach(p => powerEvent(s, m, p));
@@ -469,10 +545,11 @@ window.BA = window.BA || {};
         const dv = Math.round((audit.cashless_value - prevTot.cv) * 100) / 100, dn = audit.cashless_count - prevTot.cn;
         if (dv >= 0 && dn >= 0 && (dv || dn)) M.addDaily(s, x.t, m.num, { rc: dv, sc: dn });
       }
-      Reel.setTotals(s, m.num, audit, x.t);
-      const nouveaux = diff.baseline ? 0 : nv.eva.length + nv.fas.length + nv.pow.length + nv.activations.length;
+      if (!vieuxUsb) Reel.setTotals(s, m.num, audit, x.t);           // v5.38 : un vieux fichier ne remplace pas les totaux connus
+      const nouveaux = diff.baseline || impossible || vieuxUsb ? 0 : nv.eva.length + nv.fas.length + nv.pow.length + nv.activations.length;
       let message;
       if (diff.baseline) message = BA.I18n.t("rs_msg_first");
+      else if (impossible) message = BA.I18n.t("rs_msg_impossible", { n: verdict.n });
       else if (diff.anomalies) message = BA.I18n.t("rs_msg_down");
       else if (appliquer) message = BA.I18n.t("rs_msg_sales", { n: ventes, v: BA.UI ? BA.UI.F.eur(valeur) : valeur.toFixed(2) + " €" });
       else message = BA.I18n.t("rs_msg_nosale");

@@ -113,6 +113,11 @@ Posée **par-dessus** `css/app.css` : retirer les 2 lignes `design-v534` des deu
 
 **Vérifié** : `tests/v5360.mjs`, `tests/sql/v5360.test.mjs`, `tests/ingest/ventes.test.mts`, `tests/ingest/ventes-flux.test.mts` (données inventées, rien de réel touché).
 
+## v5.38.0 (publiée le 06/12/2026) : essais du 06/12 — ventes fiables, rien ne se perd, moins de données
+- Rien ne change à l'écran pour les données rangées (alertes `evts`, journal par jour) ni pour les changements de `main` : `tests/v5380.mjs` compare 13 pages admin et opérateur avant et après le rangement, identiques au caractère près.
+- Alertes : bouton **« ✔ Réglée »** (même style que « Archiver ») sur une alerte technique encore active ; message « Alerte marquée réglée : elle est dans « Résolues » ». Nouvelles alertes avec leur texte d'aide (FR / NL / EN) : « Compteurs de la machine en baisse », « Nouveau point de départ », « Ventes impossibles ignorées », « Sélection N : compteur pris comme point de départ », « Chargement gardé » / « Retrait gardé » (Remplir annulé ailleurs).
+- « Se déconnecter » : fenêtre de confirmation s'il reste des changements pas encore envoyés (« Se déconnecter quand même ») ; la copie de l'appareil est effacée à la déconnexion.
+
 ## v5.37.0 (publiée le 01/12/2026) : relevés allégés du boîtier v1.7, copie de secours complète
 - Rien ne change à l'écran pour les ventes, le stock, les alertes ni la porte : avec les relevés allégés du boîtier v1.7, l'appli montre exactement la même chose qu'avec des relevés complets (`tests/v5370.mjs` compare les deux mondes dans la vraie appli). Seule différence voulue : la température affichée est la plus récente.
 - Technique → Journal → « Voir » (explication ligne par ligne) : la ligne `MA5*BOITIER*PARTIEL` est traduite (« Relevé ALLÉGÉ par le boîtier : seuls les événements nouveaux ou changés sont joints… »).

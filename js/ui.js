@@ -679,6 +679,7 @@ window.BA = window.BA || {};
       const n = BA.Actions.archiveEvents(evs.filter(e => e.resolved && groupKey(e) === b.dataset.archGroup).map(e => e.id));
       done(t("archive_done_n", { n }));
     });
+    el.querySelectorAll("[data-resolve]").forEach(b => b.onclick = () => { BA.Actions.resolveEvent(b.dataset.resolve); done(t("resolve_done")); });
     el.querySelectorAll("[data-archive]").forEach(b => b.onclick = () => {
       const e = evs.find(x => x.id === Number(b.dataset.archive));
       const go = () => { BA.Actions.archiveEvent(b.dataset.archive, true); done(t("archive_done")); };
@@ -899,7 +900,11 @@ window.BA = window.BA || {};
       typel: d.type ? F.esc(prodLow(d.type)) : "", sels: Array.isArray(d.sels) ? d.sels.map(Number).join(", ") : "", sn: Array.isArray(d.sels) ? d.sels.length : 0,
       from: d.from != null ? F.eur(d.from) : "", to: d.to != null ? F.eur(d.to) : "",
       lot: d.lotDate ? F.dt(d.lotDate) : "", qty: d.qty || "", lost: d.lost || 0, gained: d.gained || 0, h: s.settings.thrHours,
-      kept: d.keptAt ? F.dt(d.keptAt) : ""
+      kept: d.keptAt ? F.dt(d.keptAt) : "",
+      // v5.38 : relevés douteux, conflits de Remplir
+      n: d.n != null ? Number(d.n) : "", heures: d.h != null && isFinite(Number(d.h)) ? F.num(Number(d.h), 1) : "?",
+      cap: d.cap != null ? Number(d.cap) : "", max: d.max != null ? Number(d.max) : "",
+      bas2: e.code === "COUNTERS_DOWN" ? (d.ignore ? t("ev_down_ignore", { n: Number(d.n) || 1 }) : t("ev_down_new")) : ""
     };
     return vars;
   }
@@ -912,7 +917,8 @@ window.BA = window.BA || {};
     const left = e.deleted ? Math.max(0, Math.ceil((e.deleted + BA.Actions.TRASH_DAYS * 86400000 - s.now) / 86400000)) : 0;
     const actions = !withActions ? ""
       : e.deleted ? `<button class="btn petit secondary" data-restore="${e.id}">↩️ ${t("btn_restore")}</button><button class="btn petit secondary" data-purge="${e.id}">❌ ${t("btn_purge")}</button>`
-      : (e.archived ? `<button class="btn petit secondary" data-unarchive="${e.id}">${t("btn_unarchive")}</button>` : `<button class="btn petit secondary" data-archive="${e.id}">📦 ${t("btn_archive")}</button>`)
+      : (!e.resolved ? `<button class="btn petit secondary" data-resolve="${e.id}">✔ ${t("btn_resolve")}</button>` : "")
+        + (e.archived ? `<button class="btn petit secondary" data-unarchive="${e.id}">${t("btn_unarchive")}</button>` : `<button class="btn petit secondary" data-archive="${e.id}">📦 ${t("btn_archive")}</button>`)
         + (withTrash ? `<button class="btn petit secondary" data-delete="${e.id}">🗑 ${t("btn_delete")}</button>` : "");
     return `<div class="alert ${cls}">
       <div class="ev-head"><b>${t("ev_" + e.code, vars)}</b><span class="petit">#${e.num} · ${F.dt(e.t)}</span></div>
@@ -976,6 +982,7 @@ window.BA = window.BA || {};
         const why = act === ids.length ? t("archive_confirm_all", { n: act }) : t("archive_confirm", { a: act });
         confirmDialog({ title: t("archive_confirm_t", { n: ids.length }), html: `<p>${why}</p>`, ok: "📦 " + t("btn_archive"), onOk: go });
       };
+      el.querySelectorAll("[data-resolve]").forEach(b => b.onclick = () => { BA.Actions.resolveEvent(b.dataset.resolve); done(t("resolve_done")); });
       el.querySelectorAll("[data-archive]").forEach(b => b.onclick = () => { BA.Actions.archiveEvent(b.dataset.archive, true); done(t("archive_done")); });
       el.querySelectorAll("[data-unarchive]").forEach(b => b.onclick = () => { BA.Actions.archiveEvent(b.dataset.unarchive, false); done(t("unarchive_done")); });
       // v5.30 : corbeille. Supprimer demande toujours confirmation (une alerte encore active le dit en plus) ; restaurer ne demande rien
@@ -1221,7 +1228,20 @@ window.BA = window.BA || {};
       BA.Theme.bind($("#theme-toggle"));
       $("#lang-select").onchange = e => { BA.I18n.set(e.target.value, c.role); this.build(); };
       if (admin && BA.Rs232 && BA.Rs232.badge) BA.Rs232.badge();
-      const lo = $("#btn-logout"); if (lo) lo.onclick = async () => { try { if (BA.Notifs) await BA.Notifs.retirer(); await BA.DB.signOut(); } catch (e) { /* on recharge quand même */ } location.reload(); };
+      // v5.38 : la déconnexion efface aussi la copie gardée sur l'appareil. Des changements pas encore envoyés seraient perdus :
+      // on prévient d'abord (et on propose d'attendre le réseau)
+      const lo = $("#btn-logout");
+      if (lo) lo.onclick = () => {
+        const partir = async () => {
+          try { if (BA.Notifs) await BA.Notifs.retirer(); } catch (e) { /* on continue */ }
+          try { if (BA.Store.effacerCopie) await BA.Store.effacerCopie(); } catch (e) { /* on continue */ }
+          try { await BA.DB.signOut(); } catch (e) { /* on recharge quand même */ }
+          location.reload();
+        };
+        const attente = BA.Store.pendingCount ? BA.Store.pendingCount() : 0;
+        if (!attente) { partir(); return; }
+        confirmDialog({ title: t("logout_pending_t"), html: `<p>${t("logout_pending", { n: attente })}</p>`, ok: t("logout_anyway"), danger: true, onOk: partir });
+      };
       if (BA.Notifs) BA.Notifs.mount();
       this.title();
       this.renderView();

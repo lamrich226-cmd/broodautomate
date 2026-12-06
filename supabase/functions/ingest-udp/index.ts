@@ -71,14 +71,28 @@ function recoller(morceaux: { idx: number; total: number; data: string }[]): str
 // Accusé de réception : « ok <séquence> » renvoyé au boîtier par l'API 1NCE (même chemin que « lire », mêmes secrets NCE_API_USER / NCE_API_PASSWORD).
 // Sans accusé, le boîtier renvoie son message, puis se rabat sur HTTPS : rien ne se perd.
 const API_NCE = "https://api.1nce.com/management-api";
+// v5.38 : le jeton 1NCE est GARDÉ pendant sa validité (avant : un nouveau jeton à chaque accusé, 2 appels au lieu d'1, plus lent)
+let jeton1nce: { u: string; t: string; fin: number } | null = null;
+async function jetonNce(fetchFn: typeof fetch, user: string, pass: string, neuf: boolean): Promise<string | null> {
+  if (!neuf && jeton1nce && jeton1nce.u === user && jeton1nce.fin > Date.now() + 60000) return jeton1nce.t;
+  const r = await fetchFn(API_NCE + "/oauth/token", { method: "POST", headers: { Authorization: "Basic " + btoa(user + ":" + pass), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: "grant_type=client_credentials" });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || typeof j.access_token !== "string") { jeton1nce = null; return null; }
+  const vie = Number(j.expires_in) > 0 ? Number(j.expires_in) * 1000 : 30 * 60000;
+  jeton1nce = { u: user, t: j.access_token, fin: Date.now() + Math.min(vie, 55 * 60000) };
+  return jeton1nce.t;
+}
 async function accuser(fetchFn: typeof fetch, user: string, pass: string, iccid: string, seq: number, texte?: string): Promise<boolean> {
   try {
-    const r = await fetchFn(API_NCE + "/oauth/token", { method: "POST", headers: { Authorization: "Basic " + btoa(user + ":" + pass), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body: "grant_type=client_credentials" });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || typeof j.access_token !== "string") return false;
-    const u = await fetchFn(API_NCE + "/v1/integrate/devices/" + iccid + "/actions/UDP", { method: "POST", headers: { Authorization: "Bearer " + j.access_token, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ payload: texte ?? ("ok " + Math.floor(seq)), payloadType: "STRING", port: 3000, requestMode: "SEND_NOW" }) });
-    return u.status === 200 || u.status === 201 || u.status === 202;
+    for (let essai = 0; essai < 2; essai++) {
+      const t = await jetonNce(fetchFn, user, pass, essai > 0);
+      if (!t) return false;
+      const u = await fetchFn(API_NCE + "/v1/integrate/devices/" + iccid + "/actions/UDP", { method: "POST", headers: { Authorization: "Bearer " + t, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ payload: texte ?? ("ok " + Math.floor(seq)), payloadType: "STRING", port: 3000, requestMode: "SEND_NOW" }) });
+      if (u.status === 401 || u.status === 403) { jeton1nce = null; continue; }     // jeton refusé (expiré plus tôt) : un neuf, une fois
+      return u.status === 200 || u.status === 201 || u.status === 202;
+    }
+    return false;
   } catch (_e) { return false; }
 }
 // ==== FIN LOGIQUE PURE ====
@@ -106,7 +120,15 @@ Deno.serve(async (req: Request) => {
   const sixH = new Date(Date.now() - 15 * 60000).toISOString();
   await admin.from("ba_udp_faits").delete().eq("iccid", iccid).eq("seq", m.seq).lt("fait_at", sixH);
   const { data: fait } = await admin.from("ba_udp_faits").select("seq").eq("iccid", iccid).eq("seq", m.seq).maybeSingle();
-  if (fait) { await accuserSiPossible(iccid, m.seq); return reponse({ ok: true, deja: true }); }
+  if (fait) {
+    // v5.38 : « ok » seulement si le message est VRAIMENT enregistré : ses morceaux ne sont effacés qu'après l'enregistrement par
+    // « ingest ». Encore en cours (ou en échec) : pas d'accusé, le boîtier réessaiera. Avant : « ok » tout de suite, et un relevé
+    // dont l'enregistrement échouait ensuite était perdu. En cas de doute (erreur de lecture) : pas d'accusé non plus.
+    const { count: reste, error: eR } = await admin.from("ba_udp_morceaux").select("idx", { count: "exact", head: true }).eq("iccid", iccid).eq("seq", m.seq);
+    const fini = !eR && !reste;
+    if (fini) await accuserSiPossible(iccid, m.seq);
+    return reponse({ ok: true, deja: true, enCours: !fini });
+  }
   const { error: e1 } = await admin.from("ba_udp_morceaux").upsert({ iccid, seq: m.seq, idx: m.idx, total: m.total, data: m.data }, { onConflict: "iccid,seq,idx" });
   if (e1) return reponse({ ok: false, error: "base de données : " + e1.message }, 500);
   const { data: tous, error: e2 } = await admin.from("ba_udp_morceaux").select("idx, total, data").eq("iccid", iccid).eq("seq", m.seq);
@@ -114,16 +136,28 @@ Deno.serve(async (req: Request) => {
   const message = recoller(tous || []);
   if (message === null) return reponse({ ok: true, attente: (tous || []).length + "/" + m.total });
 
-  // complet : marqué « fait » AVANT de traiter (un réessai de 1NCE ne double rien), puis transmis à « ingest »
+  // complet : marqué « fait » AVANT de traiter (deux copies du même message en même temps ne passent qu'une fois), puis transmis
+  // à « ingest ». v5.38 : les morceaux ne sont effacés, et « ok » n'est envoyé au boîtier, qu'APRÈS l'enregistrement par « ingest ».
+  // Si « ingest » échoue, « fait » est oublié : le réessai du boîtier (ou de 1NCE) le transmet de nouveau. Avant : le réessai
+  // recevait « déjà fait » + « ok » et le relevé était perdu.
   const { error: e3 } = await admin.from("ba_udp_faits").insert({ iccid, seq: m.seq });
   if (e3) return reponse({ ok: true, deja: true });
-  await admin.from("ba_udp_morceaux").delete().eq("iccid", iccid).eq("seq", m.seq);
+  const oublier = () => admin.from("ba_udp_faits").delete().eq("iccid", iccid).eq("seq", m.seq);
+  const effacerMorceaux = () => admin.from("ba_udp_morceaux").delete().eq("iccid", iccid).eq("seq", m.seq);
   // deno-lint-ignore no-explicit-any
   let b: any;
-  try { b = JSON.parse(message); } catch (_e) { return reponse({ ok: true, ignore: "message illisible" }); }
-  if (!b || typeof b !== "object" || Array.isArray(b)) return reponse({ ok: true, ignore: "message illisible" });
+  try { b = JSON.parse(message); } catch (_e) { await effacerMorceaux(); return reponse({ ok: true, ignore: "message illisible" }); }
+  if (!b || typeof b !== "object" || Array.isArray(b)) { await effacerMorceaux(); return reponse({ ok: true, ignore: "message illisible" }); }
   delete b.k; b.iccid = iccid;
-  const r = await fetch((Deno.env.get("SUPABASE_URL") ?? "") + "/functions/v1/ingest", { method: "POST", headers: { "Content-Type": "application/json", "x-ba-udp": secret }, body: JSON.stringify(b) });
+  let r: Response | null = null;
+  try {
+    r = await fetch((Deno.env.get("SUPABASE_URL") ?? "") + "/functions/v1/ingest", { method: "POST", headers: { "Content-Type": "application/json", "x-ba-udp": secret }, body: JSON.stringify(b) });
+  } catch (_e) { r = null; }
+  if (!r || !r.ok) {
+    await oublier();
+    return reponse({ ok: false, error: "ingest n'a pas enregistré le relevé : il sera retransmis", ingest: r ? r.status : 0 }, 502);
+  }
+  await effacerMorceaux();
   // v5.28.1 : le résultat d'un « Lire maintenant » (fait / dok / dmsg) voyage dans le message UDP : on le note dans ba_demandes,
   // seulement pour une demande de CE boîtier encore en attente (même règle que la fonction SQL ba_boitier).
   if (r.ok && Number.isInteger(b.fait) && b.fait > 0) {

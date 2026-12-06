@@ -72,12 +72,12 @@ const ATTENDU_ARCH = ITS.filter(i => i.status !== "open" && tOf(i) < NOW - 7 * D
 
 (async () => {
   console.log("== 0. Fichiers");
-  ok("version 5.37.0 dans config.js", /version: "5\.37\.0"/.test(lire("js/config.js")));
-  ok("index.html et operateur.html : tous les fichiers en ?v=5.37.0", [lire("index.html"), lire("operateur.html")].every(h => /\?v=5\.37\.0/.test(h) && !/\?v=5\.36\.2/.test(h)));
+  ok("version 5.38.0 dans config.js", /version: "5\.38\.0"/.test(lire("js/config.js")));
+  ok("index.html et operateur.html : tous les fichiers en ?v=5.38.0", [lire("index.html"), lire("operateur.html")].every(h => /\?v=5\.38\.0/.test(h) && !/\?v=5\.36\.2/.test(h)));
   const sr = lire("js/store-reel.js");
   ok("store-reel.js : 3e ligne « arch », écrite avec contrôle de version, relue et réunie (rien ne se perd)",
     /in\("id", \["main", "hist", "arch"\]\)/.test(sr) && /async saveArch\(version, arch\)/.test(sr) && /\.eq\("id", "arch"\)\.eq\("version", version\)/.test(sr) && /function pickArch\(/.test(sr) && /async function reloadArch\(/.test(sr));
-  ok("technique.js : la liste des copies de nuit lit 60 lignes (3 par nuit)", /ba_state_backup"\)\.select\("jour, ligne, cree_at"\)\.order\("jour", \{ ascending: false \}\)\.limit\(60\)/.test(lire("js/technique.js")));
+  ok("technique.js : la liste des copies de nuit lit une ligne « main » par nuit (v5.38 : une ligne par partie et par nuit)", /ba_state_backup"\)\.select\("jour, ligne, cree_at"\)\.eq\("ligne", "main"\)\.order\("jour", \{ ascending: false \}\)\.limit\(60\)/.test(lire("js/technique.js")));
   ok("données inventées : " + ITS.length + " Remplir, " + ATTENDU_ARCH.length + " attendus aux archives (dont 3 de la machine 7 mais PAS son dernier, de 12 jours)",
     ATTENDU_ARCH.length > 10 && !ATTENDU_ARCH.includes(dernier(7).id) && ITS.filter(i => i.num === 7 && ATTENDU_ARCH.includes(i.id)).length === 3);
 

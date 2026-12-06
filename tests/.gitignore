@@ -2,3 +2,6 @@ node_modules/
 donnees/
 captures*/
 package-lock.json
+*-resultats.json
+sql/*-resultats.json
+tmp-*.mjs

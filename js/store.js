@@ -11,7 +11,27 @@ window.BA = window.BA || {};
   const H = 3600000, DAY = 86400000, MIN = 60000;
   const pad = n => String(n).padStart(2, "0");
 
+  // v5.38 : les jours sont ceux de la BELGIQUE (C.timeZone, « Europe/Brussels »), quel que soit le fuseau de l'appareil qui
+  // traite le relevé (avant : une vente faite à 00 h 30 en Belgique, traitée par un appareil au Portugal, comptait la veille).
+  // Les fuseaux de Belgique changent d'heure à l'heure pile : la date est la même pendant toute une heure (mémoire par heure).
+  const TZ = (C && C.timeZone) || "Europe/Brussels";
+  let fmtJour = null;
+  try { fmtJour = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }); fmtJour.formatToParts(new Date()); } catch (e) { fmtJour = null; }
+  const memoJour = new Map();
   function dayKey(ms) {
+    const n = Number(ms);
+    if (fmtJour && isFinite(n)) {
+      const h = Math.floor(n / 3600000);
+      let k = memoJour.get(h);
+      if (k === undefined) {
+        const p = {};
+        fmtJour.formatToParts(new Date(n)).forEach(x => { p[x.type] = x.value; });
+        k = p.year + "-" + p.month + "-" + p.day;
+        if (memoJour.size > 50000) memoJour.clear();
+        memoJour.set(h, k);
+      }
+      return k;
+    }
     const d = new Date(ms);
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
@@ -181,7 +201,9 @@ window.BA = window.BA || {};
         });
       });
       const pct = cap ? Math.round(total / cap * 100) : 0;
-      const techActive = s.events.some(e => e.num === m.num && !e.resolved && (e.cat === "tech" || e.cat === "temp"));
+      // v5.38 : une alerte archivée ou mise à la corbeille ne met plus la machine en « erreur » (avant : machine en erreur
+      // sans alerte visible à régler — le 04/12)
+      const techActive = s.events.some(e => e.num === m.num && !e.resolved && !e.archived && !e.deleted && (e.cat === "tech" || e.cat === "temp"));
       let st = "ok";
       if (!m.online && !(opts && opts.stock)) st = "offline";
       else if (m.door) st = "door";

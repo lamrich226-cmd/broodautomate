@@ -15,8 +15,11 @@
 // ============================================================
 
 const BA_CONFIG = {
-  app: { name: "Broodautomate", version: "5.37.0" },
+  app: { name: "Broodautomate", version: "5.38.0" },
   currency: "EUR",
+  // v5.38 : fuseau horaire des machines : les jours (ventes du jour, historique, prévisions) sont comptés à cette heure-là,
+  // même si l'appareil qui lit les relevés est dans un autre pays
+  timeZone: "Europe/Brussels",
 
   supabase: {
     url: "https://ujvihkryzjrawamekwpu.supabase.co",

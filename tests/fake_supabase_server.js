@@ -149,10 +149,36 @@ class FakeSupabase {
     return this.t[name];
   }
 
+  // v5.38 : « or=(and(machine_id.eq."FAS-1",id.gt.5),and(…)) » comme PostgREST (valeurs entre guillemets, \" échappé)
+  parseLogique(op, txt) {
+    const s = txt.replace(/^\(/, "").replace(/\)$/, "");
+    const parts = []; let cur = "", prof = 0, q = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (q) { if (c === "\\" && i + 1 < s.length) { cur += c + s[++i]; continue; } if (c === '"') q = false; cur += c; continue; }
+      if (c === '"') { q = true; cur += c; continue; }
+      if (c === "(") prof++;
+      if (c === ")") prof--;
+      if (c === "," && prof === 0) { parts.push(cur); cur = ""; continue; }
+      cur += c;
+    }
+    if (cur) parts.push(cur);
+    return { logic: op, items: parts.map(p => {
+      const m = /^(not\.)?(and|or)(\(.*\))$/s.exec(p);
+      if (m) { const node = this.parseLogique(m[2], m[3]); node.non = !!m[1]; return node; }
+      const k = /^([^.]+)\.(not\.)?(eq|neq|gt|gte|lt|lte|in|is)\.(.*)$/s.exec(p);
+      if (!k) throw new Error("filtre logique inconnu " + p);
+      let val = k[4];
+      if (k[3] === "in") val = val.replace(/^\(|\)$/g, "").split(",").map(x => x.replace(/^"|"$/g, ""));
+      else if (/^".*"$/s.test(val)) val = val.slice(1, -1).replace(/\\(.)/g, "$1");
+      return { col: k[1], op: k[3], val, non: !!k[2] };
+    }) };
+  }
   parseFilters(sp) {
     const f = [];
     for (const [k, v] of sp.entries()) {
       if (["select", "order", "limit", "offset", "on_conflict", "columns"].includes(k)) continue;
+      if (k === "or" || k === "and") { f.push(this.parseLogique(k, v)); continue; }
       const m = /^(not\.)?(eq|neq|gt|gte|lt|lte|in|is)\.(.*)$/s.exec(v);       // v5.36.0 : « not.in.(a,b) »
       if (!m) throw new Error("filtre inconnu " + k + "=" + v);
       let val = m[3];
@@ -162,10 +188,12 @@ class FakeSupabase {
     return f;
   }
   match(row, filters) {
-    return filters.every(({ col, op, val, non }) => {
-      const r = this.testFiltre(row, col, op, val);
-      return non ? !r : r;
-    });
+    return filters.every(f => this.test1(row, f));
+  }
+  test1(row, f) {
+    if (f.logic) { const r = f.logic === "or" ? f.items.some(x => this.test1(row, x)) : f.items.every(x => this.test1(row, x)); return f.non ? !r : r; }
+    const r = this.testFiltre(row, f.col, f.op, f.val);
+    return f.non ? !r : r;
   }
   testFiltre(row, col, op, val) {
     const x = row[col];
@@ -201,7 +229,7 @@ class FakeSupabase {
     const tab = this.table(name);
     if (!tab) return { status: 404, body: { code: "PGRST205", details: null, hint: null, message: `Could not find the table 'public.${name}' in the schema cache` } };
     const user = this.userFromAuth(headers);
-    const rls = name === "ba_state" || name === "devices" || name === "device_reports" || name === "ba_demandes";
+    const rls = name === "ba_state" || name === "devices" || name === "device_reports" || name === "ba_demandes" || name === "ba_main_diffs";
     const prefer = headers["prefer"] || "";
     const wantRows = /return=representation/.test(prefer);
     const sp = u.searchParams;
@@ -226,6 +254,21 @@ class FakeSupabase {
 
     const isBa = name === "ba_state";
     if (rls && !user) return { status: 401, body: { code: "42501", details: null, hint: null, message: `new row violates row-level security policy for table "${name}"` } };
+
+    // v5.38 : changements de « main » (supabase/v538.sql) : ajout seulement pour une version déjà écrite de main (règle « diffs_ajout »),
+    // une seule ligne par version (clé « v »), jamais modifiés ni effacés ; on garde les 300 dernières versions
+    if (name === "ba_main_diffs") {
+      if (method !== "POST") return { status: 403, body: { code: "42501", message: `permission denied for table ba_main_diffs` } };
+      const items = [].concat(JSON.parse(body || "[]")), main = this.ba("main"), cur = main ? Number(main.version) : -1;
+      for (const it of items) {
+        if (tab.some(r => Number(r.v) === Number(it.v))) return { status: 409, write: false, body: { code: "23505", message: `duplicate key value violates unique constraint "ba_main_diffs_pkey"` } };
+        if (Number(it.v) > cur || Number(it.de) !== Number(it.v) - 1) return { status: 403, write: false, body: { code: "42501", message: `new row violates row-level security policy for table "ba_main_diffs"` } };
+      }
+      items.forEach(it => tab.push(Object.assign({ cree_at: now }, clone(it))));
+      const vmax = Math.max(...tab.map(r => Number(r.v)));
+      this.t.ba_main_diffs = tab.filter(r => Number(r.v) >= vmax - 300);
+      return { status: 201, write: true, body: wantRows ? clone(items) : undefined };
+    }
 
     if (method === "POST") {
       const items = [].concat(JSON.parse(body || "[]"));
@@ -291,6 +334,8 @@ class FakeSupabase {
     const main = this.ba("main"), m = main && main.data && main.data.settings ? String(main.data.settings.ecouteMin) : "";
     return { status: 200, body: { ok: true, t, dem: p ? p.id : 0, brut: !!(p && p.brut), fait: n, ec: ["15", "30", "60"].includes(m) ? Number(m) * 60 : 0 } };
   }
+  // v5.38 : table des changements de « main » (supabase/v538.sql)
+  runV538Sql() { if (!this.t.ba_main_diffs) this.t.ba_main_diffs = []; }
   // v5.13 : fonction ba_portes (réservée aux comptes connectés) ; this.portesSql = true une fois la commande SQL v5.13 « collée »
   runV513Sql() { this.portesSql = true; this.nPortes = 0; }
   portesRpc(method, headers, body) {

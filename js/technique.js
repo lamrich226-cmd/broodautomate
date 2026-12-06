@@ -113,7 +113,7 @@ window.BA = window.BA || {};
   // et les 20 dernières demandes « Lire maintenant ». Relu en ouvrant l'onglet, avec « Actualiser », et chaque minute.
   const J = { at: 0, busy: false, reports: null, demandes: null, err: "" };
   const parsed = new Map();                                  // n° d'envoi → résumé décodé (décodé une seule fois)
-  const TECH = ["BOX_SILENT", "BOX_FAIL", "BOX_WRONG", "READ_FAIL", "READ_BAD", "READ_FIRST", "COUNTERS_DOWN"];
+  const TECH = ["BOX_SILENT", "BOX_FAIL", "BOX_WRONG", "READ_FAIL", "READ_BAD", "READ_FIRST", "COUNTERS_DOWN", "COUNTERS_RESET", "SALES_IMPLAUSIBLE"];
 
   async function loadJournal(force) {
     if (!CLOUD()) { drawJournal(); return; }
@@ -357,7 +357,9 @@ window.BA = window.BA || {};
     try {
       // une table absente (commandes SQL pas encore faites) n'est revérifiée qu'avec « Tout revérifier »
       if (force || S.copies !== false) {
-        const c = await sb().from("ba_state_backup").select("jour, ligne, cree_at").order("jour", { ascending: false }).limit(60);   // v5.36.3 : 3 lignes par nuit (main, hist, arch)
+        // v5.38 : une ligne par partie et par nuit (main, hist, arch, alertes, un jour de journal…) : seules les lignes « main »
+        // sont lues (une par nuit)
+        const c = await sb().from("ba_state_backup").select("jour, ligne, cree_at").eq("ligne", "main").order("jour", { ascending: false }).limit(60);
         S.copies = c.error ? (absente(c.error, "ba_state_backup") ? false : { err: c.error.message }) : (c.data || []);
       }
       if (force || S.notifs !== false) {
