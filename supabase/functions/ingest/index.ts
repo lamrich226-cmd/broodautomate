@@ -18,6 +18,8 @@
 // 5. NOUVEAU : appel {"veille":1} toutes les 15 min (tâche pg_cron) : boîtier muet depuis 2 h,
 //    porte restée ouverte 15 min, notifications pas encore envoyées ;
 // 6. répond {"ok":true,"t":<heure UTC>} : le boîtier se met à l'heure avec « t ».
+// 7. v5.39 : note les COUPURES DE COURANT (table ba_coupures, supabase/v539.sql) : redémarrage du boîtier (dernier message avant,
+//    heure du démarrage) et coupures du journal de la machine → notification « coupure » avec l'heure et la durée au plus.
 // Broodautomate (PC ou téléphone) traite ensuite les relevés comme un relevé par câble.
 //
 // Notifications sur Android : secret « FCM_SERVICE_ACCOUNT » (Edge Functions → Secrets) =
@@ -211,6 +213,70 @@ async function enteteVapid(endpoint: string, cles: { pub: string; priv: JsonWebK
   const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, cle, new TextEncoder().encode(corps)));
   return "vapid t=" + corps + "." + b64url(sig) + ", k=" + cles.pub;
 }
+
+// ---------- v5.39 : coupures de courant ----------
+// La machine note ses coupures dans son journal (« MA5*POW OFF » / « MA5*POW ON », ses 10 dernières), mais son horloge est arrêtée :
+// toutes portent la même date. L'heure vient donc du BOÎTIER : son dernier message avant, son redémarrage (« premier », « up »).
+const POW_MAX = 10;
+type Pow = { releve: boolean; partiel: boolean; lignes: boolean; n: number; sig: string };
+// releve : lecture de la machine par le boîtier (compteurs VA1) ; partiel : relevé allégé (boîtier v1.7) ; lignes : il contient des
+// lignes de coupures ; n : nombre de « POW OFF » ; sig : empreinte de ces lignes (un relevé renvoyé à l'identique a la même)
+function lirePow(raw: string, role: unknown): Pow {
+  const r = raw || "";
+  const l = r.match(/MA5\*POW O(?:FF|N)[^\r\n]*/g) || [];
+  let h = 2166136261;
+  for (const ch of l.join("\n")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return { releve: !!r && role !== "machine" && /(^|\n)VA1\*/.test(r), partiel: r.indexOf("MA5*BOITIER*PARTIEL") >= 0,
+    lignes: l.length > 0, n: l.filter((x) => x.startsWith("MA5*POW OFF")).length, sig: l.length ? h.toString(36) : "" };
+}
+// Journal des coupures au dernier relevé qui le donnait : nombre de coupures et empreinte de leurs lignes (inconnus : null)
+type Journal = { n: number | null; sig: string | null };
+// Ce relevé montre-t-il une NOUVELLE coupure notée par la machine ? true / false / null (impossible à dire).
+//   relevé allégé : les lignes des coupures n'y sont que si le journal a changé ; les mêmes lignes qu'avant = relevé renvoyé
+//   (réponse perdue) : rien de nouveau. Relevé complet : on compare le nombre de coupures. Journal plein (10) : une coupure de
+//   plus n'y change plus rien.
+function powNouvelle(p: Pow, av: Journal): boolean | null {
+  if (!p.releve) return null;
+  if (p.partiel) {
+    if (p.lignes) return av.sig == null ? null : p.sig !== av.sig;     // rien à quoi comparer : impossible à dire
+    return av.n != null && av.n >= POW_MAX ? null : false;
+  }
+  if (av.n == null) return null;
+  if (p.n > av.n) return true;
+  if (p.n < av.n) return null;                    // journal effacé ou réécrit : impossible à dire
+  return p.n >= POW_MAX ? null : false;
+}
+// Journal à retenir après ce message (pour le relevé suivant)
+function powApres(p: Pow, av: Journal): Journal {
+  if (!p.releve || (p.partiel && !p.lignes)) return av;
+  return { n: p.n, sig: p.sig };
+}
+function dureeTexte(ms: number): string {
+  if (!(ms >= 0)) return "";
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "moins d'1 min";
+  return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0");
+}
+const BXL = new Intl.DateTimeFormat("fr-BE", { timeZone: "Europe/Brussels", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+function momentBxl(iso: string): { jour: string; heure: string } {
+  const p: Record<string, string> = {};
+  for (const x of BXL.formatToParts(new Date(iso))) p[x.type] = x.value;
+  return { jour: p.day + "/" + p.month, heure: p.hour + ":" + p.minute };
+}
+type Coupure = { depuis: string | null; retour: string; boitier: boolean | null; machine: boolean | null };
+// Texte de la notification (heure belge). depuis = dernier message du boîtier avant ; retour = redémarrage du boîtier ou relevé qui la montre
+function texteCoupure(c: Coupure): string {
+  const f = momentBxl(c.retour);
+  if (!c.depuis) return "Le boîtier a redémarré le " + f.jour + " à " + f.heure + " (coupure de courant probable).";
+  const d = momentBxl(c.depuis);
+  const fin = d.jour === f.jour ? f.heure : f.jour + " " + f.heure;
+  // durée comptée sur les minutes affichées (11:01 → 12:35 = 1 h 34, quelles que soient les secondes)
+  const minute = (x: string) => Math.floor(Date.parse(x) / 60000);
+  const duree = dureeTexte((minute(c.retour) - minute(c.depuis)) * 60000) + " au plus";
+  if (c.boitier === false) return "Machine coupée entre " + d.jour + " " + d.heure + " et " + fin + " (" + duree + "). Le boîtier est resté allumé.";
+  if (c.machine === true) return "Boîtier et machine sans courant : dernier signe de vie " + d.jour + " " + d.heure + ", courant revenu à " + fin + " (" + duree + ").";
+  return "Le boîtier a redémarré (coupure de courant probable) : dernier signe de vie " + d.jour + " " + d.heure + ", redémarrage à " + fin + " (" + duree + ").";
+}
 // ==== FIN LOGIQUE PURE ====
 
 // ---------- Notifications : table ba_notifications + téléphones (Firebase) ----------
@@ -388,6 +454,87 @@ async function notifierReleve(boitier: any, evs: Evenement[]): Promise<void> {
   if (n && !premier) console.log("nouveaux événements", n);
 }
 
+// ---------- v5.39 : coupures de courant (table ba_coupures, voir supabase/v539.sql) ----------
+// Jamais une raison de refuser l'envoi du boîtier : la moindre erreur (table pas encore créée…) est seulement notée dans les journaux.
+const ATTENTE_MS = 30 * 60 * 1000;      // un redémarrage attend au plus 30 min le relevé qui suit (1 à 3 min d'habitude)
+const isoDe = (ms: number) => new Date(ms).toISOString();
+// Journal des coupures au dernier relevé gardé qui le donnait (la première fois, avant que l'état du boîtier le garde)
+async function powConnu(deviceId: string): Promise<Journal> {
+  try {
+    const { data, error } = await admin.from("device_reports").select("raw, role").eq("device_id", deviceId).order("id", { ascending: false }).limit(50);
+    if (!error) for (const r of data || []) {
+      const p = lirePow(r.raw || "", r.role);
+      if (p.releve && (p.lignes || !p.partiel)) return { n: p.n, sig: p.sig };
+    }
+  } catch (e) { console.error("coupures (journal)", e); }
+  return { n: null, sig: null };
+}
+// Note la coupure que montre ce message ; renvoie celle à annoncer (décidée, et pas un simple redémarrage du boîtier seul), sinon null
+//   1. premier message après un démarrage du boîtier (« premier ») : redémarrage noté ; depuis = son dernier message avant,
+//      retour = son démarrage (heure − « up » secondes) ; la machine est vérifiée avec ce relevé ou le suivant ;
+//   2. premier relevé après un redémarrage noté : la machine a-t-elle, elle aussi, noté une coupure ? (sinon : boîtier seul) ;
+//   3. coupure notée par la machine sans redémarrage du boîtier : depuis = le message d'avant, retour = ce relevé.
+// deno-lint-ignore no-explicit-any
+async function suivreCoupures(boitier: any, b: any, p: Pow, av: Journal): Promise<Coupure | null> {
+  try {
+    const maintenant = Date.now();
+    const nouvelle = powNouvelle(p, av);
+    const total = p.releve && (p.lignes || !p.partiel) ? p.n : null;
+    if (b.premier === true) {
+      if (!boitier.last_seen) return null;                   // tout premier message de ce boîtier : rien avant
+      const up = Number(b.up);
+      const demarre = maintenant - (Number.isFinite(up) && up >= 0 && up < 30 * 86400 ? Math.round(up * 1000) : 0);
+      // même démarrage déjà noté (message renvoyé après une réponse perdue : même heure de démarrage, à quelques secondes près ;
+      // deux vrais démarrages sont toujours plus espacés : il faut environ 80 s au boîtier pour envoyer après un démarrage)
+      const { data: deja, error: e0 } = await admin.from("ba_coupures").select("id").eq("device_id", boitier.id).eq("boitier", true)
+        .gt("retour", isoDe(demarre - 20000)).lt("retour", isoDe(demarre + 20000)).limit(1);
+      if (e0) { console.error("ba_coupures", e0.message); return null; }
+      if (deja && deja.length) return null;
+      const c = { device_id: boitier.id, machine_id: boitier.machine_id, depuis: boitier.last_seen, retour: isoDe(demarre), vu_at: isoDe(maintenant),
+        boitier: true, machine: p.releve ? nouvelle : null, verifie: p.releve, total, precis: true };
+      const { error } = await admin.from("ba_coupures").insert(c);
+      if (error) { console.error("ba_coupures", error.message); return null; }
+      return c.verifie && c.machine !== false ? c : null;
+    }
+    if (!p.releve) return null;
+    const { data: attente, error: e1 } = await admin.from("ba_coupures").select("id, depuis, retour, boitier")
+      .eq("device_id", boitier.id).eq("verifie", false).gt("vu_at", isoDe(maintenant - ATTENTE_MS)).order("id", { ascending: false }).limit(1);
+    if (e1) { console.error("ba_coupures", e1.message); return null; }
+    if (attente && attente.length) {
+      const a = attente[0];
+      const { error } = await admin.from("ba_coupures").update({ verifie: true, machine: nouvelle, total }).eq("id", a.id);
+      if (error) { console.error("ba_coupures", error.message); return null; }
+      return nouvelle !== false ? { depuis: a.depuis, retour: a.retour, boitier: a.boitier, machine: nouvelle } : null;
+    }
+    if (nouvelle !== true) return null;
+    const c = { device_id: boitier.id, machine_id: boitier.machine_id, depuis: boitier.last_seen || null, retour: isoDe(maintenant), vu_at: isoDe(maintenant),
+      boitier: false, machine: true, verifie: true, total, precis: true };
+    const { error } = await admin.from("ba_coupures").insert(c);
+    if (error) { console.error("ba_coupures", error.message); return null; }
+    return c;
+  } catch (e) { console.error("coupures", e); return null; }
+}
+// deno-lint-ignore no-explicit-any
+async function notifierCoupure(boitier: any, c: Coupure): Promise<void> {
+  const t = Date.parse(c.retour);
+  await ajouter([{ cle: "coupure|" + boitier.id + "|" + (Number.isFinite(t) ? isoDe(t) : c.retour), device_id: boitier.id, machine_id: boitier.machine_id,
+    type: "coupure", titre: nomDe(boitier) + " : coupure de courant", texte: texteCoupure(c) }]);
+}
+// Veille : redémarrage du boîtier toujours sans relevé après 30 min (la machine ne répond pas ?) → « coupure probable », annoncée
+async function coupuresEnAttente(): Promise<void> {
+  try {
+    const { data, error } = await admin.from("ba_coupures").select("id, device_id, depuis, retour, boitier").eq("verifie", false)
+      .lt("vu_at", isoDe(Date.now() - ATTENTE_MS)).limit(20);
+    if (error) return;                                       // table pas encore créée (v539.sql)
+    for (const c of data || []) {
+      const { error: e2 } = await admin.from("ba_coupures").update({ verifie: true }).eq("id", c.id);
+      if (e2) continue;
+      const { data: d } = await admin.from("devices").select("id, name, machine_id").eq("id", c.device_id).maybeSingle();
+      if (d) await notifierCoupure(d, { depuis: c.depuis, retour: c.retour, boitier: c.boitier, machine: null });
+    }
+  } catch (e) { console.error("coupures en attente", e); }
+}
+
 // v5.36.0 : calcul des ventes et des ruptures de pain (ventes.ts + lecteur de relevés). Chargé À PART et seulement quand il sert : s'il manque
 // (fichiers pas déployés avec index.ts), la fonction marche comme avant. Jamais une raison de refuser l'envoi d'un boîtier.
 let ventesMod: Promise<typeof import("./ventes.ts") | null> | null = null;
@@ -456,6 +603,7 @@ async function veille(): Promise<void> {
     }
   }
   await ajouter(lignes);
+  await coupuresEnAttente();  // v5.39
   await envoyerEnAttente();
 }
 
@@ -507,10 +655,24 @@ Deno.serve(async (req: Request) => {
   if (lecture.porte === true && !(avant && avant.ouverte)) porte = { ouverte: true, depuis: new Date().toISOString(), alerte: false };
   else if (lecture.porte === false) porte = { ouverte: false, depuis: new Date().toISOString(), alerte: false };
 
+  // v5.39 : journal des coupures de la machine, gardé dans l'état du boîtier : « pw » = nombre de coupures, « pws » = empreinte de
+  // leurs lignes, au dernier relevé qui les donnait
+  const pow = lirePow(raw, b.role);
+  const bi = boitier.info || {};
+  let journal: Journal = { n: typeof bi.pw === "number" ? bi.pw : null, sig: typeof bi.pws === "string" ? bi.pws : null };
+  // pas encore connu (1er relevé après la mise à jour) : repris des relevés gardés ; une recherche sans résultat n'est refaite
+  // qu'après 6 h (pwq), pour ne pas relire 50 relevés à chaque envoi
+  let pwq: string | null = typeof bi.pwq === "string" ? bi.pwq : null;
+  if (journal.sig == null && pow.releve && !(pwq && Date.now() - Date.parse(pwq) < 6 * 3600 * 1000)) {
+    const j = await powConnu(boitier.id);
+    if (j.sig != null) { journal = j; pwq = null; } else pwq = new Date().toISOString();
+  }
+  const journalApres = powApres(pow, journal);
   const info = {
     fw: texte(b.fw, 20), mode: nombre(b.mode), seq: nombre(b.seq), up: nombre(b.up), rssi: nombre(b.rssi),
     op: texte(b.op, 40), st: texte(b.st, 240), stok: b.stok === true, lok: nombre(b.lok),
     hb: nombre(b.hb), rd: nombre(b.rd), lu: nombre(b.lu), ko: nombre(b.ko), premier: b.premier === true, ec: nombre(b.ec), porte,
+    pw: journalApres.n, pws: journalApres.sig, pwq: journalApres.sig == null ? pwq : null,
   };
   const { error: e2 } = await admin.from("devices").update({ last_seen: new Date().toISOString(), info }).eq("id", boitier.id);
   if (e2) return reponse({ ok: false, error: "mise à jour : " + e2.message, t }, 500);
@@ -526,6 +688,8 @@ Deno.serve(async (req: Request) => {
     if (e3) return reponse({ ok: false, error: "enregistrement : " + e3.message, t }, 500);
     rid = Number(d3 && d3[0] && d3[0].id) || 0;
   }
+  // v5.39 : coupure de courant notée AVANT de répondre (le message suivant du boîtier la trouve donc toujours) ; ne refuse jamais l'envoi
+  const coupure = await suivreCoupures(boitier, b, pow, journal);
 
   // Notifications : jamais une raison de refuser l'envoi du boîtier (si la table n'existe pas encore, on continue).
   // v5.38 : elles partent APRÈS la réponse au boîtier (EdgeRuntime.waitUntil) : le boîtier n'attend plus les services de
@@ -533,6 +697,7 @@ Deno.serve(async (req: Request) => {
   const notifications = async () => {
   try {
     await notifierReleve(boitier, lecture.evs);
+    if (coupure) await notifierCoupure(boitier, coupure);      // v5.39
     // v5.36.0 : ventes et ruptures de pain (seulement les lectures complètes du boîtier, pas les envois partiels de la machine)
     if (raw && rid && b.role !== "machine") { try { await notifierVentes(boitier, rid, raw); } catch (e) { console.error("ventes", e); } }
     // v5.13 : notification tout de suite à l'ouverture de la porte, seulement si l'admin l'a activée (réglage « porteNotif », éteint par défaut)

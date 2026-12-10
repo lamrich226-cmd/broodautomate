@@ -897,6 +897,10 @@ dl.bx-dl > div { display: grid; grid-template-columns: minmax(120px, 40%) 1fr; g
 dl.bx-dl dt { color: var(--text-dim); font-size: .8rem; font-weight: 650; }
 dl.bx-dl dd { margin: 0; font-size: .9rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .tq-card dl.bx-dl { grid-template-columns: 1fr; }
+/* v5.39 : coupures de courant d'un boîtier (sous son détail) */
+.bx-cuts { margin: 10px 0 2px; }
+.bx-cuts ul { margin: 6px 0 4px; padding-left: 1.2em; }
+.bx-cuts li { font-size: .9rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; padding: 2px 0; }
 details.bx-more { margin: 8px 0; background: var(--surface-2); }
 details.bx-more > summary { font-size: .92rem; }
 details.bx-more[open] > summary { margin-bottom: 6px; }

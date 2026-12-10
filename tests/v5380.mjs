@@ -120,7 +120,7 @@ const VUE = `(() => { const S = BA.Store, s = S.get(), tri = (l, k) => l.slice()
 
 (async () => {
   console.log("== 0. Fichiers");
-  ok("version 5.38.0 partout (config, sw, index, operateur)", /version: "5\.38\.0"/.test(lire("js/config.js")) && /v5\.38\.0/.test(lire("sw.js")) && !/\?v=5\.37\./.test(lire("index.html") + lire("operateur.html")) && /\?v=5\.38\.0/.test(lire("operateur.html")));
+  ok("version 5.39.0 partout (config, sw, index, operateur)", /version: "5\.39\.0"/.test(lire("js/config.js")) && /v5\.39\.0/.test(lire("sw.js")) && !/\?v=5\.37\./.test(lire("index.html") + lire("operateur.html")) && /\?v=5\.39\.0/.test(lire("operateur.html")));
   const sr = lire("js/store-reel.js"), sq = lire("supabase/v538.sql");
   ok("store-reel.js : parties rangées (evts, jours), réunion à trois, changements de main avec empreinte", /function splitParts\(/.test(sr) && /function merge3\(/.test(sr) && /function diffVal\(/.test(sr) && /function empreinte\(/.test(sr) && /async function lireMain\(/.test(sr));
   ok("supabase/v538.sql : table ba_main_diffs (lecture et ajout seulement), ménage, règles opérateur", /create table if not exists public\.ba_main_diffs/.test(sq) && !/for (update|delete|all) to authenticated[^;]*ba_main_diffs/.test(sq) && /ba-journal-menage/.test(sq) && (sq.match(/create policy "pas_operateur/g) || []).length === 8);

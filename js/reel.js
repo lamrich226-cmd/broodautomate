@@ -22,6 +22,7 @@ window.BA = window.BA || {};
     MACHINE_EVENT: { cat: "tech",  level: "warn" },   // événement EVA-DTS (catalogue des alertes)
     FAS_ERROR:     { cat: "tech",  level: "err"  },   // erreur FAS (MA5*ERROR) avec la solution du manuel
     POWER_LOG:     { cat: "power", level: "warn" },   // coupure de courant enregistrée par la machine (MA5 POW OFF / ON)
+    POWER_CUT:     { cat: "power", level: "warn" },   // v5.39 : coupure de courant datée par le boîtier (table ba_coupures)
     READ_FIRST:    { cat: "tech",  level: "info" },   // premier relevé d'une machine (point de départ)
     COUNTERS_DOWN: { cat: "tech",  level: "warn" },   // compteurs plus bas qu'au relevé précédent
     READ_FAIL:     { cat: "tech",  level: "warn" },   // lecture par câble impossible
@@ -382,6 +383,22 @@ window.BA = window.BA || {};
     machineMs, addSpan,
     plausibilite, bornesVentes,
 
+    // v5.39 : coupure de courant notée par le serveur (ligne de la table ba_coupures, heures du BOÎTIER : l'horloge de la machine
+    // est arrêtée). L'alerte porte l'heure du retour du courant ; active quelques heures (comme les erreurs de la machine) si la
+    // coupure vient de finir, sinon rangée tout de suite dans les réglées (coupures d'avant la v5.39, appli fermée longtemps).
+    coupure(s, num, c) {
+      const m = M.machine(s, num); if (!m || !c) return null;
+      const ret = Date.parse(c.retour) || s.now, dep = c.depuis ? (Date.parse(c.depuis) || null) : null;
+      const ev = M.addEvent(s, m.num, "POWER_CUT", {
+        dep, ret, boite: c.boitier == null ? null : !!c.boitier, conf: c.machine == null ? null : !!c.machine, precis: c.precis !== false,
+        total: c.total == null ? null : Number(c.total), until: ret + ERR_H(), key: "c" + c.id
+      });
+      ev.t = ret;
+      // réglée : au retour du courant pour une coupure reprise d'avant la v5.39 ; sinon comme si l'appli avait été ouverte (quelques heures après)
+      if (!ev.resolved && (c.precis === false || s.now >= ret + ERR_H())) { ev.resolved = true; ev.resolvedAt = c.precis === false ? Math.min(s.now, ret) : Math.min(s.now, ret + ERR_H()); }
+      return ev;
+    },
+
     // v5.38 : relevé 4G aux compteurs plus bas que le relevé de départ (vieux relevé arrivé en retard, ou relevé d'une autre
     // machine : boîtier déplacé). Il est ignoré : ni ventes, ni stock, ni totaux, ni événements, ni point de départ.
     // Une seule alerte par série (clé de la série), active tant que les relevés restent plus bas (machine en « erreur »).
@@ -537,7 +554,9 @@ window.BA = window.BA || {};
       if (!diff.baseline && !impossible && !vieuxUsb) {
         grouper(sansDoublonFas(nv.eva, nv.fas), e => e.code + "|" + e.date + "|" + e.time).concat(nv.activations).forEach(e => machineEvent(s, m, e));
         grouper(nv.fas, e => e.code + "/" + e.sous + "|" + e.date + "|" + e.time).forEach(e => fasEvent(s, m, e));
-        nv.pow.forEach(p => powerEvent(s, m, p));
+        // v5.39 : coupure sans heure utilisable (horloge de la machine arrêtée : coupure et retour à la même minute) sur un boîtier 4G
+        // dont le serveur date les coupures (x.srvCut) : l'alerte « Coupure de courant » (heure du boîtier) la remplace
+        nv.pow.forEach(p => { if (!(x.srvCut && p.off && p.off === p.on)) powerEvent(s, m, p); });
         nv.temp.forEach(tt => tempEvent(s, m, Number(tt.c), when(tt.date, tt.time)));
       }
       // v5.13 : part payée par carte depuis le relevé d'avant, rangée dans la journée (rc = montant, sc = nombre)
@@ -654,7 +673,7 @@ window.BA = window.BA || {};
       if (m.temp >= st.tempMin) M.resolveEvents(s, m.num, "TEMP_LOW");
     }
     // erreurs de la machine sans état : réglées après quelques heures
-    ["MACHINE_EVENT", "FAS_ERROR"].forEach(c => M.resolveEvents(s, m.num, c, e => e.data.until && s.now >= e.data.until));
+    ["MACHINE_EVENT", "FAS_ERROR", "POWER_CUT"].forEach(c => M.resolveEvents(s, m.num, c, e => e.data.until && s.now >= e.data.until));
     M.resolveEvents(s, m.num, "SEL_UNKNOWN", e => !!M.sel(m, e.data.sel));
     // stock : vide / plus vide
     m.sels.forEach(sel => { if (M.qty(sel) > 0) M.resolveEvents(s, m.num, "SEL_EMPTY", e => e.data.sel === sel.n); });

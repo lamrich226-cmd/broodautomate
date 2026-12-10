@@ -292,7 +292,9 @@ window.BA = window.BA || {};
     audit.source = "4g";
     audit.delta_count = appliquer ? diff.deltaCount : null;
     audit.delta_value = appliquer ? diff.deltaValue : null;
-    const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien && !reset ? { total_count: ancien.total_count } : null, diff, nv };
+    // v5.39 : srvCut = le serveur date les coupures de ce boîtier (table ba_coupures lue) : les coupures sans heure du journal de la
+    // machine (horloge arrêtée) ne font plus leur propre alerte ; c'est « Coupure de courant » (heure du boîtier) qui les montre
+    const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien && !reset ? { total_count: ancien.total_count } : null, diff, nv, srvCut: coupInstalled === true };
     let fait = false;
     BA.Store.update(s => {
       const x = pick(s); if (!x || !free(x)) return;
@@ -374,6 +376,77 @@ window.BA = window.BA || {};
       // l'heure actuelle pour les alertes, et les machines retrouvées par leur numéro du moment
       todo.forEach(f => { try { f(st); } catch (e) { console.warn(e); } });
     }, false, { derived: true });
+  }
+
+  // ---------------- v5.39 : coupures de courant (table ba_coupures, remplie par la fonction « ingest ») ----------------
+  // L'heure vient du BOÎTIER (son dernier message avant, son redémarrage) : l'horloge de la machine est arrêtée.
+  // Lu seulement quand un boîtier a envoyé quelque chose depuis le passage d'avant (une coupure n'est notée qu'à un message) ou
+  // toutes les 15 min ; d'abord les 50 dernières lignes, ensuite seulement les nouvelles et celles encore « en attente ».
+  let coupures = [];            // lignes de ba_coupures, la plus récente d'abord (200 au plus)
+  let coupInstalled = null;     // null : pas encore lue ; false : table absente (v539.sql pas encore passé) ; true
+  let coupCheck = 0, coupSig = "";
+  const CUT_COLS = "id, device_id, machine_id, depuis, retour, vu_at, boitier, machine, verifie, total, precis";
+  const cutMissing = err => /ba_coupures/i.test(err && err.message || "") && /(does not exist|could not find|schema cache|relation|permission)/i.test(err.message || "");
+  async function loadCoupures() {
+    const sig = devices.map(d => d.id + "@" + (d.last_seen || "")).join("|");
+    const age = Date.now() - coupCheck;
+    if (!devices.length) return;
+    if (coupInstalled === false && age < 15 * MIN) return;                   // table absente : revérifiée de temps en temps
+    if (coupInstalled === true && sig === coupSig && age < 15 * MIN) return;   // rien reçu des boîtiers depuis le passage d'avant
+    coupCheck = Date.now();
+    const maxId = coupures.reduce((a, c) => Math.max(a, Number(c.id) || 0), 0);
+    const attente = coupures.filter(c => !c.verifie).map(c => Number(c.id)).filter(n => n > 0);
+    let q = sb().from("ba_coupures").select(CUT_COLS);
+    if (maxId) q = attente.length ? q.or("id.gt." + maxId + ",id.in.(" + attente.join(",") + ")") : q.gt("id", maxId);
+    const res = await q.order("id", { ascending: false }).limit(50);
+    if (res.error) {
+      if (cutMissing(res.error)) { coupInstalled = false; coupures = []; return; }
+      throw new Error(res.error.message);
+    }
+    coupInstalled = true; coupSig = sig;
+    const neuves = res.data || [], ids = new Set(neuves.map(c => c.id));
+    coupures = neuves.concat(coupures.filter(c => !ids.has(c.id))).sort((a, b) => b.id - a.id).slice(0, 200);
+  }
+  // Une alerte « Coupure de courant » par coupure (pas pour un redémarrage du boîtier SEUL), une seule fois par machine (repère m.cutId,
+  // dans les données : un autre appareil ne la refait pas). Une coupure dont le relevé qui suit le redémarrage n'est pas encore arrivé
+  // attend (35 min au plus : ensuite elle part comme « coupure probable »).
+  function processCoupures() {
+    const s0 = BA.Store.get(); if (!s0 || !coupures.length) return;
+    const now = Date.now();
+    const prete = c => !!c.verifie || now - (Date.parse(c.vu_at) || 0) > 35 * MIN;
+    const todo = [];
+    s0.machines.forEach(m => {
+      const rows = [];
+      coupures.filter(c => c.machine_id === m.id && Number(c.id) > (Number(m.cutId) || 0)).sort((a, b) => a.id - b.id)
+        .every(c => { if (!prete(c)) return false; rows.push(c); return true; });
+      if (rows.length) todo.push({ id: m.id, rows });
+    });
+    if (!todo.length) return;
+    BA.Store.update(s => {
+      todo.forEach(({ id, rows }) => {
+        const m = s.machines.find(x => x.id === id); if (!m) return;
+        rows.forEach(c => {
+          if (Number(c.id) <= (Number(m.cutId) || 0)) return;     // déjà faite (autre appareil, ou refaite après une écriture croisée)
+          m.cutId = Number(c.id);
+          if (c.machine !== false) BA.Reel.coupure(s, m.num, c);
+        });
+      });
+    }, false, { derived: true });
+  }
+  // Une ligne de la liste du détail d'un boîtier : « 10/12 11:01 → 12:35 · 1 h 34 au plus — boîtier et machine sans courant »
+  function cutLine(c) {
+    const F = U().F, ret = Date.parse(c.retour) || 0, dep = c.depuis ? (Date.parse(c.depuis) || 0) : 0;
+    const d = (Math.floor(ret / MIN) - Math.floor(dep / MIN)) * MIN, duree = d < MIN ? t("bx_cut_lt1") : dur(d);   // minutes affichées
+    const quand = dep ? t("bx_cut_span", { a: F.dt(dep), b: M.dayKey(dep) === M.dayKey(ret) ? F.time(ret) : F.dt(ret), d: duree }) : t("bx_cut_at", { b: F.dt(ret) });
+    const k = c.machine === false ? "bx_cut_k_box" : c.boitier === false ? "bx_cut_k_mach" : c.precis === false ? "bx_cut_k_rel"
+      : c.machine === true ? "bx_cut_k_both" : c.verifie ? "bx_cut_k_prob" : "bx_cut_k_wait";
+    return quand + " — " + t(k);
+  }
+  function htmlCoupures(d) {
+    if (coupInstalled !== true) return "";
+    const list = coupures.filter(c => c.device_id === d.id).slice(0, 8);
+    return `<div class="bx-cuts"><b>⚡ ${E(t("bx_cut_head"))}</b>${list.length ? `<ul>${list.map(c => `<li>${E(cutLine(c))}</li>`).join("")}</ul>` : `<p class="petit">${E(t("bx_cut_none"))}</p>`}
+      <p class="petit">${E(t("bx_cut_note"))}</p></div>`;
   }
 
   // Ménage : relevés de plus de 30 jours déjà traités (le relevé de départ de chaque machine est gardé)
@@ -784,8 +857,11 @@ window.BA = window.BA || {};
           demCheck = Date.now(); demForce = false;
           try { await loadDemandes(); } catch (e) { console.warn("Lire maintenant :", e.message); }
         }
+        // v5.39 : coupures de courant lues AVANT les relevés (ils ont besoin de savoir si le serveur les date) ; jamais bloquant
+        try { await loadCoupures(); } catch (e) { console.warn("Coupures :", e.message || e); }
         await processReports();
         boxAlerts();
+        try { processCoupures(); } catch (e) { console.warn("Coupures :", e.message || e); }
         await cleanup();
       }
       lastError = "";
@@ -912,7 +988,7 @@ window.BA = window.BA || {};
     ];
     return `<details class="bx-more" data-bxmore="${E(d.id)}" ${openDet.has(d.id) ? "open" : ""}>
       <summary>🔎 ${E(t("bx_det_title", { n: d.name }))} <span class="petit">· ${E(etatTxt(d))}</span></summary>
-      <dl class="bx-dl">${rows.map(([k, l, v]) => `<div data-k="${k}"><dt>${E(l)}</dt><dd>${E(v)}</dd></div>`).join("")}</dl></details>`;
+      <dl class="bx-dl">${rows.map(([k, l, v]) => `<div data-k="${k}"><dt>${E(l)}</dt><dd>${E(v)}</dd></div>`).join("")}</dl>${htmlCoupures(d)}</details>`;
   }
   function htmlDetails() {
     if (!devices.length) return "";
@@ -1261,6 +1337,8 @@ window.BA = window.BA || {};
     has(id) { return !!id && devices.some(d => d.machine_id === id); },
     devices: () => devices.slice(),
     installed: () => installed,
+    // v5.39 : coupures de courant (lignes de ba_coupures déjà lues ; table installée ?)
+    coupures: () => coupures.slice(), coupuresInstallees: () => coupInstalled,
     // pour les essais
     _sha256: sha256, _lastKey: () => lastKey, _process: processReports,
     _rows: () => allRows().map(r => ({ num: r.m.num, st: r.st, mine: r.mine, x: r.x && { id: r.x.id, statut: r.x.statut, prise: r.x.prise_at, fini: r.x.fini_at }, d: r.d && r.d.id, seen: r.m.lastSeen })),

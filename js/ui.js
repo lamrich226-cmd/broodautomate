@@ -906,7 +906,19 @@ window.BA = window.BA || {};
       cap: d.cap != null ? Number(d.cap) : "", max: d.max != null ? Number(d.max) : "",
       bas2: e.code === "COUNTERS_DOWN" ? (d.ignore ? t("ev_down_ignore", { n: Number(d.n) || 1 }) : t("ev_down_new")) : ""
     };
+    // v5.39 : coupures de courant. POWER_LOG : journal de la machine (heure de la machine, ou aucune si son horloge est arrêtée) ;
+    // POWER_CUT : heures du boîtier (dernier signe de vie, retour du courant) et durée au plus
+    if (e.code === "POWER_LOG") vars.txt = d.off && d.off === d.on ? t("evd_power_log_x", { off: E(d.off) }) : t("evd_power_log_n", { off: E(d.off || "?"), on: E(d.on || "?") });
+    if (e.code === "POWER_CUT") vars.txt = cutTxt(d);
     return vars;
+  }
+  function cutTxt(d) {
+    const ret = Number(d.ret) || 0, dep = Number(d.dep) || 0;
+    if (!dep) return t("ev_cut_nodep", { ret: F.dt(ret) });
+    // durée comptée sur les minutes affichées (22:54 → 22:56 = 2 min, quelles que soient les secondes), comme la notification
+    const dm = (Math.floor(ret / M.MIN) - Math.floor(dep / M.MIN)) * M.MIN;
+    const v = { dep: F.dt(dep), ret: M.dayKey(dep) === M.dayKey(ret) ? F.time(ret) : F.dt(ret), dur: dm < M.MIN ? t("ev_cut_lt1") : F.age(dm) };
+    return t(d.boite === false ? "ev_cut_mach" : d.precis === false ? "ev_cut_rel" : d.conf === true ? "ev_cut_both" : "ev_cut_prob", v);
   }
   const evTitle = (s, e) => t("ev_" + e.code, evVars(s, e));
   function eventHtml(s, e, withActions, withTrash) {

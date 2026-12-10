@@ -77,7 +77,7 @@ const etat = () => ({
 
 (async () => {
   console.log("== 0. Fichiers");
-  ok("version 5.38.0 partout (config, sw, index, operateur)", /version: "5\.38\.0"/.test(lire("js/config.js")) && /v5\.38\.0/.test(lire("sw.js")) && !/\?v=5\.37\./.test(lire("index.html") + lire("operateur.html")));
+  ok("version 5.39.0 partout (config, sw, index, operateur)", /version: "5\.39\.0"/.test(lire("js/config.js")) && /v5\.39\.0/.test(lire("sw.js")) && !/\?v=5\.37\./.test(lire("index.html") + lire("operateur.html")));
   ok("boîtier v1.7.0 (programme) et même liste de fichiers pour le .zip de Broodautomate", /FW_VERSION "1\.7\.0"/.test(lire("lilygo/broodautomate_lilygo/boitier.cpp")) && /"filtre\.h"/.test(lire("js/programme.js")) && !/memoire\.h/.test(lire("js/programme.js")));
   ok(`suite de lectures : ${N} lectures, ${recus.length} relevés reçus par le serveur (dont ${recus.filter(r => /MA5\*BOITIER\*PARTIEL/.test(r.boitier)).length} allégés)`, recus.length >= 13 && recus.filter(r => /MA5\*BOITIER\*PARTIEL/.test(r.boitier)).length >= 8);
 
