@@ -288,6 +288,45 @@ const c15 = DB.ba_coupures.find((x: any) => x.id === 9), seule = appels.filter(a
 const recu2 = seule.length ? dechiffrer(iphone, seule[0]) : {};
 ok("15. réparé : annoncée à la veille suivante, un message (une seule coupure : son titre et son texte)", typeof c15.notifie_at === "string" && coupuresNotif().length === n15 + 8 && seule.length === 1
   && recu2.titre === "Melrose : coupure de courant" && texteOk(recu2.texte, "2 min 00 s", "boîtier et machine sans courant\\."), [c15, recu2]);
+// (16) v5.39.1 : le boîtier redémarre seul (machine = non) : rien de spécial pour 1 ou 2 en 24 h (juste l'historique), UNE alerte au 3e,
+//      pas de 2e alerte pour la même série (4e redémarrage compris), rien pour les coupures qui ont aussi coupé la machine, ni pour les vieux redémarrages
+DB.ba_coupures = DB.ba_coupures.filter((x: any) => x.id !== 7);        // (le redémarrage seul du 10/12 : hors sujet ici, ses heures dépendent de la date du jour)
+const infosRedem = () => DB.ba_notifications.filter((n: any) => n.type === "info" && /^redem\|/.test(n.cle));
+const seul = (id: number, ms: number) => vraie(id, iso(ms - 80000), iso(ms), { boitier: true, machine: false, precis: true, vu_at: iso(ms + 60000), total: 30 + id });
+const T0 = Math.floor(Date.now() / 1000) * 1000 - 5 * MIN;
+DB.ba_coupures.push(seul(20, T0 - 30 * 3600 * 1000));                  // vieux (plus de 24 h) : ne compte pas
+DB.ba_coupures.push(seul(21, T0 - 10 * 3600 * 1000), seul(22, T0 - 6 * 3600 * 1000));
+appels.length = 0; const n16 = infosRedem().length;
+r = await post({ veille: 1 });
+ok("16. 2 redémarrages seuls en 24 h (+1 vieux) : pas d'alerte, pas de message", r.j.ok && infosRedem().length === n16 && appels.length === 0, [infosRedem().length, appels.map(a => a.url)]);
+DB.ba_coupures.push(seul(23, T0 - 1 * 3600 * 1000));
+appels.length = 0;
+r = await post({ veille: 1 });
+const al = infosRedem().slice(n16), rec = appels.filter(a => a.url === iphone.abo.endpoint), recBureau = appels.filter(a => a.url === bureau.abo.endpoint);
+ok("16. 3e redémarrage seul : UNE alerte « le boîtier redémarre souvent » (clé = le plus ancien des 3), pas silencieuse",
+  al.length === 1 && al[0].titre === "Melrose : le boîtier redémarre souvent" && al[0].silencieux === false && al[0].cle === "redem|dev4|" + iso(T0 - 10 * 3600 * 1000), al);
+ok("16. le texte donne le nombre, les 3 heures et la piste (alimentation, 4G, antenne) ; le vieux redémarrage n'est pas compté",
+  /^3 redémarrages du boîtier en 24 h, sans coupure de la machine \(\d\d\/\d\d \d\d:\d\d, \d\d\/\d\d \d\d:\d\d, \d\d\/\d\d \d\d:\d\d\)\. Alimentation du boîtier, signal 4G ou antenne \?$/.test(al[0].texte), al[0] && al[0].texte);
+const recu16 = rec.length ? dechiffrer(iphone, rec[0]) : {};
+ok("16. reçue sur l'iPhone (un seul message) ; l'appareil qui a coupé « alertes » la reçoit aussi (catégorie « boîtier »)",
+  rec.length === 1 && recu16.titre === "Melrose : le boîtier redémarre souvent" && recBureau.length === 1 && al[0].envoye_at, [rec.length, recBureau.length, recu16]);
+appels.length = 0;
+r = await post({ veille: 1 });
+ok("16. veille suivante : rien de plus", r.j.ok && infosRedem().length === n16 + 1 && appels.length === 0);
+DB.ba_coupures.push(seul(24, T0 - 2 * MIN));
+r = await post({ veille: 1 });
+ok("16. 4e redémarrage de la même série : pas de 2e alerte", r.j.ok && infosRedem().length === n16 + 1, infosRedem().slice(n16));
+// une coupure de courant (machine coupée aussi) ou un redémarrage pas encore vérifié ne comptent pas
+DB.ba_coupures = DB.ba_coupures.filter((x: any) => !(x.id >= 20 && x.id <= 24));
+DB.ba_coupures.push(seul(30, T0 - 3 * MIN), seul(31, T0 - 2 * MIN), vraie(32, iso(T0 - 90000), iso(T0 - MIN), { boitier: true, machine: true, precis: true }),
+  Object.assign(seul(33, T0 - 30000), { verifie: false, machine: null }));
+r = await post({ veille: 1 });
+ok("16. 2 redémarrages seuls + 1 coupure machine + 1 pas vérifié : pas d'alerte", r.j.ok && infosRedem().length === n16 + 1, infosRedem().slice(n16));
+// sans la table : la veille marche
+const gardeC = DB.ba_coupures; delete DB.ba_coupures;
+r = await post({ veille: 1 });
+ok("16. sans la table : la veille marche", r.s === 200 && r.j.ok === true, r);
+DB.ba_coupures = gardeC;
 console.error = ce;
 ok("aucune erreur inattendue dans les journaux (sauf table absente en 14)", erreurs.every(m => /ba_coupures|does not exist/.test(m)), erreurs);
 

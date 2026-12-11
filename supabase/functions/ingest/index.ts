@@ -588,6 +588,41 @@ async function coupuresAAnnoncer(): Promise<void> {
   } catch (e) { console.error("coupures à annoncer", e); }
 }
 
+// v5.39.1 : le BOÎTIER redémarre trop souvent tout seul (la machine n'a pas été coupée) : REDEM_N redémarrages en 24 h → UNE alerte
+// (type « info », catégorie « boîtier » des réglages). Un redémarrage isolé reste seulement dans l'historique (liste Boîtiers 4G).
+// La clé de l'alerte est l'heure du plus ancien redémarrage des dernières 24 h : tant qu'il compte, pas de 2e alerte pour la même série.
+const REDEM_N = 3, REDEM_MS = 24 * 3600 * 1000;
+function alerteRedemarrages(retours: string[], maintenant: number): { cle: string; texte: string } | null {
+  const l = retours.map((r) => Date.parse(r)).filter((t) => Number.isFinite(t) && t > maintenant - REDEM_MS && t <= maintenant + 60000).sort((a, b) => a - b);
+  if (l.length < REDEM_N) return null;
+  const dernieres = l.slice(-6).map((t) => quand(isoDe(t)).replace(",", ""));
+  return { cle: isoDe(l[0]), texte: l.length + " redémarrages du boîtier en 24 h, sans coupure de la machine (" + dernieres.join(", ") + (l.length > 6 ? ", …" : "") + "). Alimentation du boîtier, signal 4G ou antenne ?" };
+}
+// Veille : cherche les boîtiers qui redémarrent seuls (lignes ba_coupures « machine = non », déjà vérifiées) et note l'alerte (envoyée avec les autres)
+async function redemarragesRepetes(): Promise<void> {
+  try {
+    const maintenant = Date.now();
+    const { data, error } = await admin.from("ba_coupures").select("device_id, machine_id, retour").eq("machine", false).eq("verifie", true)
+      .gt("retour", isoDe(maintenant - REDEM_MS)).order("retour").limit(200);
+    if (error || !data || !data.length) return;
+    const parBoitier = new Map<string, { machine_id: string | null; retours: string[] }>();
+    for (const c of data) {
+      const g = parBoitier.get(c.device_id) || { machine_id: c.machine_id as string | null, retours: [] as string[] };
+      g.retours.push(c.retour); parBoitier.set(c.device_id, g);
+    }
+    // deno-lint-ignore no-explicit-any
+    const lignes: any[] = [];
+    for (const [id, g] of parBoitier) {
+      const a = alerteRedemarrages(g.retours, maintenant);
+      if (!a) continue;
+      const { data: d } = await admin.from("devices").select("id, name, machine_id").eq("id", id).maybeSingle();
+      const b = d || { id, name: null, machine_id: g.machine_id };
+      lignes.push({ cle: "redem|" + id + "|" + a.cle, device_id: id, machine_id: b.machine_id, type: "info", titre: nomDe(b) + " : le boîtier redémarre souvent", texte: a.texte });
+    }
+    await ajouter(lignes);
+  } catch (e) { console.error("redémarrages répétés", e); }
+}
+
 // v5.36.0 : calcul des ventes et des ruptures de pain (ventes.ts + lecteur de relevés). Chargé À PART et seulement quand il sert : s'il manque
 // (fichiers pas déployés avec index.ts), la fonction marche comme avant. Jamais une raison de refuser l'envoi d'un boîtier.
 let ventesMod: Promise<typeof import("./ventes.ts") | null> | null = null;
@@ -658,6 +693,7 @@ async function veille(): Promise<void> {
   await ajouter(lignes);
   await coupuresEnAttente();  // v5.39
   await coupuresAAnnoncer();  // v5.39 : les coupures pas encore annoncées (les anciennes comprises)
+  await redemarragesRepetes(); // v5.39.1 : le boîtier redémarre seul 3 fois en 24 h → une alerte
   await envoyerEnAttente();
 }
 
