@@ -8,12 +8,18 @@
 --   • la machine note une coupure dans son journal (« MA5*POW OFF / POW ON ») sans que le boîtier ait redémarré :
 --     depuis = le message d'avant ; retour = le relevé qui la montre.
 -- L'heure ne vient jamais de la machine : son horloge est arrêtée (toutes ses coupures portent la même date).
+-- Chaque coupure (pas un simple redémarrage du boîtier seul) est annoncée une fois sur les téléphones : la date, le début, la fin
+-- et la durée au plus (colonne notifie_at).
 -- Lecture pour les comptes connectés (admin et opérateur : l'appli en fait des alertes) ; seule la fonction « ingest » écrit.
 -- Rien d'existant n'est modifié. Sans danger pour un appareil resté sur une ancienne version : il ne lit pas cette table.
 -- ============================================================
 
 -- 1. La table
-create table if not exists public.ba_coupures (id bigint generated always as identity primary key, device_id uuid references public.devices(id) on delete cascade, machine_id text not null, depuis timestamptz, retour timestamptz not null, vu_at timestamptz not null default now(), boitier boolean, machine boolean, verifie boolean not null default false, total integer, precis boolean not null default true, cree_at timestamptz not null default now());
+create table if not exists public.ba_coupures (id bigint generated always as identity primary key, device_id uuid references public.devices(id) on delete cascade, machine_id text not null, depuis timestamptz, retour timestamptz not null, vu_at timestamptz not null default now(), boitier boolean, machine boolean, verifie boolean not null default false, total integer, precis boolean not null default true, cree_at timestamptz not null default now(), notifie_at timestamptz);
+
+-- 1b. Coupure annoncée (notification envoyée) : heure de l'annonce ; vide = pas encore annoncée (la veille l'annonce : les anciennes
+--     comprises, ensemble, en une seule notification). Pour une table créée avant cette colonne ; sans effet sinon.
+alter table public.ba_coupures add column if not exists notifie_at timestamptz;
 
 -- 2. Index : par machine (appli) et par boîtier (fonction « ingest »)
 create index if not exists ba_coupures_machine on public.ba_coupures (machine_id, id);

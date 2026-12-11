@@ -34,6 +34,13 @@ class Q {
   gt(k: string, v: any) { this.f.push(r => comparer(r[k], v) > 0); return this; }
   lt(k: string, v: any) { this.f.push(r => comparer(r[k], v) < 0); return this; }
   in(k: string, v: any[]) { this.f.push(r => v.includes(r[k])); return this; }
+  // v5.39 : comme PostgREST « col=not.is.false » (IS NOT FALSE : vrai pour true ET null) ; « not.eq.x » (NOT (col = x) : null exclu)
+  not(k: string, op: string, v: any) {
+    if (op === "is") this.f.push(r => (r[k] ?? null) !== v);
+    else if (op === "eq") this.f.push(r => r[k] != null && r[k] !== v);
+    else throw new Error("faux Supabase : not." + op + " pas prévu");
+    return this;
+  }
   order(k?: string, o?: any) { if (k) this.ord = { k, asc: !(o && o.ascending === false) }; return this; }
   limit(n: number) { this.lim = n; return this; }
   maybeSingle() { this.one = true; return this; }

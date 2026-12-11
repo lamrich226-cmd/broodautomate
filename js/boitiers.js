@@ -433,11 +433,12 @@ window.BA = window.BA || {};
       });
     }, false, { derived: true });
   }
-  // Une ligne de la liste du détail d'un boîtier : « 10/12 11:01 → 12:35 · 1 h 34 au plus — boîtier et machine sans courant »
+  // Une ligne de la liste du détail d'un boîtier : « 10/12 21:52:08 → 21:53:48 · 1 min 40 s au plus — boîtier et machine sans courant »
+  // (mêmes heures et même durée que la notification : F.cutWin)
   function cutLine(c) {
     const F = U().F, ret = Date.parse(c.retour) || 0, dep = c.depuis ? (Date.parse(c.depuis) || 0) : 0;
-    const d = (Math.floor(ret / MIN) - Math.floor(dep / MIN)) * MIN, duree = d < MIN ? t("bx_cut_lt1") : dur(d);   // minutes affichées
-    const quand = dep ? t("bx_cut_span", { a: F.dt(dep), b: M.dayKey(dep) === M.dayKey(ret) ? F.time(ret) : F.dt(ret), d: duree }) : t("bx_cut_at", { b: F.dt(ret) });
+    const w = dep ? F.cutWin(dep, ret) : null;
+    const quand = w ? t("bx_cut_span", { a: w.dep, b: w.ret, d: w.dur }) : t("bx_cut_at", { b: F.dt(ret) });
     const k = c.machine === false ? "bx_cut_k_box" : c.boitier === false ? "bx_cut_k_mach" : c.precis === false ? "bx_cut_k_rel"
       : c.machine === true ? "bx_cut_k_both" : c.verifie ? "bx_cut_k_prob" : "bx_cut_k_wait";
     return quand + " — " + t(k);

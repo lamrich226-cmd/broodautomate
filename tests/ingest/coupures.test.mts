@@ -2,7 +2,7 @@
 // Les cas viennent du vrai boîtier de la machine #4 (05/12 → 10/12/2026) : horloge de la machine arrêtée (toutes les coupures
 // datées 04/12 13:11), journal allégé du boîtier v1.7 (« MA5*BOITIER*PARTIEL »), redémarrage du boîtier (« premier », « up »).
 // node --experimental-strip-types --no-warnings tests/ingest/coupures.test.mts
-import crypto from "node:crypto"; import fs from "node:fs"; import path from "node:path"; import os from "node:os";
+import crypto from "node:crypto"; import fs from "node:fs"; import path from "node:path"; import os from "node:os"; import { createRequire } from "node:module";
 const ICI = path.dirname(new URL(import.meta.url).pathname);
 const SRC = fs.readFileSync(path.join(ICI, "../../supabase/functions/ingest/index.ts"), "utf8");
 let ko = 0; const ok = (n: string, c: boolean, x?: unknown) => { console.log((c ? "  OK   " : "  ÉCHEC ") + n + (c ? "" : " → " + JSON.stringify(x))); if (!c) ko++; };
@@ -12,8 +12,8 @@ console.log("== Logique pure");
 {
   const a = SRC.indexOf("// ==== DÉBUT LOGIQUE PURE"), b = SRC.indexOf("// ==== FIN LOGIQUE PURE");
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ba-cut-")), "pur.ts");
-  fs.writeFileSync(tmp, SRC.slice(a, b) + "\nexport { lirePow, powNouvelle, powApres, dureeTexte, texteCoupure, POW_MAX };\n");
-  const { lirePow, powNouvelle, powApres, dureeTexte, texteCoupure, POW_MAX } = await import(tmp);
+  fs.writeFileSync(tmp, SRC.slice(a, b) + "\nexport { lirePow, powNouvelle, powApres, fenetreCoupure, texteCoupure, resume, TEXTE_MAX, POW_MAX };\n");
+  const { lirePow, powNouvelle, powApres, fenetreCoupure, texteCoupure, resume, TEXTE_MAX, POW_MAX } = await import(tmp);
   const R = (pairs: number, partiel = true, entete = true) => [entete ? "DXS*FAS000000001*VA*V1/6*1" : "DXS*X", "ID1*FAS000000001* FASTER     *0089* *+120*", "VA1*4928320*16609*4928320*16609*0**0",
     ...Array.from({ length: pairs }, () => ["MA5*POW OFF*261204*1311", "MA5*POW ON*261204*1311"]).flat(), "MA5*TEMPER*261204*1311*+149", ...(partiel ? ["MA5*BOITIER*PARTIEL"] : []), "DXE*1*1"].join("\r\n") + "\r\n";
   const J = (pairs: number) => ({ n: pairs, sig: lirePow(R(pairs), "boitier").sig });
@@ -36,20 +36,46 @@ console.log("== Logique pure");
   const a1 = powApres(lirePow(R(6), "boitier"), J(5)), a2 = powApres(lirePow(R(0), "boitier"), J(5)), a3 = powApres(lirePow(R(0, false), "boitier"), J(5)), a4 = powApres(lirePow("", undefined), J(5));
   ok("journal retenu : allégé avec lignes → nouveau ; sans lignes → celui d'avant ; complet → le sien (même vide) ; signal de vie → celui d'avant",
     a1.n === 6 && a1.sig === J(6).sig && a2.n === 5 && a2.sig === J(5).sig && a3.n === 0 && a3.sig === "" && a4.n === 5, [a1, a2, a3, a4]);
-  ok("durées", dureeTexte(0) === "moins d'1 min" && dureeTexte(120000) === "2 min" && dureeTexte(94 * 60000) === "1 h 34" && dureeTexte(3600000) === "1 h 00",
-    [dureeTexte(0), dureeTexte(120000), dureeTexte(94 * 60000), dureeTexte(3600000)]);
-  // le 10/12 : dernier signe de vie 11:01:00, boîtier redémarré à 12:35:15 (heure belge), la machine a noté la coupure
-  const t1 = texteCoupure({ depuis: "2026-12-10T10:01:00.214Z", retour: "2026-12-10T11:35:15.950Z", boitier: true, machine: true });
-  ok("texte : boîtier et machine (10/12)", t1 === "Boîtier et machine sans courant : dernier signe de vie 10/12 11:01, courant revenu à 12:35 (1 h 34 au plus).", t1);
-  // le 09/12 au soir : porte ouverte 22:54:21, relevé avec la coupure 22:56:12, boîtier resté allumé
-  const t2 = texteCoupure({ depuis: "2026-12-09T21:54:21.949Z", retour: "2026-12-09T21:56:12.277Z", boitier: false, machine: true });
-  ok("texte : machine seule (09/12 au soir)", t2 === "Machine coupée entre 09/12 22:54 et 22:56 (2 min au plus). Le boîtier est resté allumé.", t2);
-  const t3 = texteCoupure({ depuis: "2026-12-05T22:38:03Z", retour: "2026-12-05T23:40:21Z", boitier: true, machine: null });
-  ok("texte : coupure probable, passage de minuit (date répétée)", t3 === "Le boîtier a redémarré (coupure de courant probable) : dernier signe de vie 05/12 23:38, redémarrage à 06/12 00:40 (1 h 02 au plus).", t3);
+  // fenêtre : à la seconde sous 1 h, à la minute au-delà ; début arrondi vers le bas, fin vers le haut (la coupure est DEDANS)
+  const F = (d: string, r: string) => fenetreCoupure(d, r).texte;
+  ok("fenêtre : à la seconde (fin arrondie vers le haut : 22:56:12,277 → 22:56:13)", F("2026-12-09T21:54:21.949Z", "2026-12-09T21:56:12.277Z") === "Le 09/12 entre 22:54:21 et 22:56:13 (1 min 52 s au plus)", F("2026-12-09T21:54:21.949Z", "2026-12-09T21:56:12.277Z"));
+  ok("fenêtre : heures exactes, rien d'arrondi", F("2026-12-06T21:38:00Z", "2026-12-06T21:48:04Z") === "Le 06/12 entre 22:38:00 et 22:48:04 (10 min 04 s au plus)", F("2026-12-06T21:38:00Z", "2026-12-06T21:48:04Z"));
+  ok("fenêtre : moins d'une minute → en secondes", F("2026-12-10T20:52:08Z", "2026-12-10T20:52:50Z") === "Le 10/12 entre 21:52:08 et 21:52:50 (42 s au plus)", F("2026-12-10T20:52:08Z", "2026-12-10T20:52:50Z"));
+  ok("fenêtre : même instant → 1 s (jamais 0)", F("2026-12-10T20:52:08.100Z", "2026-12-10T20:52:08.100Z") === "Le 10/12 entre 21:52:08 et 21:52:09 (1 s au plus)", F("2026-12-10T20:52:08.100Z", "2026-12-10T20:52:08.100Z"));
+  ok("fenêtre : 1 h ou plus → à la minute (11:35:15,95 → 12:36)", F("2026-12-10T10:01:00.214Z", "2026-12-10T11:35:15.950Z") === "Le 10/12 entre 11:01 et 12:36 (1 h 35 au plus)", F("2026-12-10T10:01:00.214Z", "2026-12-10T11:35:15.950Z"));
+  ok("fenêtre : 59 min 59,5 s arrondis à 1 h → à la minute (jamais « 60 min »)", F("2026-12-10T10:00:00.400Z", "2026-12-10T10:59:59.900Z") === "Le 10/12 entre 11:00 et 12:00 (1 h 00 au plus)", F("2026-12-10T10:00:00.400Z", "2026-12-10T10:59:59.900Z"));
+  ok("fenêtre : passage de minuit (les deux dates)", F("2026-12-05T22:38:03Z", "2026-12-05T23:40:21Z") === "Entre le 05/12 23:38 et le 06/12 00:41 (1 h 03 au plus)", F("2026-12-05T22:38:03Z", "2026-12-05T23:40:21Z"));
+  ok("fenêtre : passage de minuit à la seconde", F("2026-12-05T22:59:50Z", "2026-12-05T23:01:10Z") === "Entre le 05/12 23:59:50 et le 06/12 00:01:10 (1 min 20 s au plus)", F("2026-12-05T22:59:50Z", "2026-12-05T23:01:10Z"));
+  ok("fenêtre : heure d'été (UTC+2)", F("2026-07-01T10:00:00Z", "2026-07-01T10:20:00Z") === "Le 01/07 entre 12:00:00 et 12:20:00 (20 min 00 s au plus)", F("2026-07-01T10:00:00Z", "2026-07-01T10:20:00Z"));
+  // textes : la date, le début, la fin, la durée au plus, puis ce qui a été coupé
+  const t1 = texteCoupure({ depuis: "2026-12-10T10:01:00.214Z", retour: "2026-12-10T11:35:15.950Z", boitier: true, machine: true, precis: true });
+  ok("texte : boîtier et machine (10/12 midi)", t1 === "Le 10/12 entre 11:01 et 12:36 (1 h 35 au plus) : boîtier et machine sans courant.", t1);
+  const t2 = texteCoupure({ depuis: "2026-12-09T21:54:21.949Z", retour: "2026-12-09T21:56:12.277Z", boitier: false, machine: true, precis: true });
+  ok("texte : machine seule, boîtier allumé", t2 === "Le 09/12 entre 22:54:21 et 22:56:13 (1 min 52 s au plus) : machine coupée, boîtier resté allumé.", t2);
+  const t3 = texteCoupure({ depuis: "2026-12-05T22:38:03Z", retour: "2026-12-05T23:40:21Z", boitier: true, machine: null, precis: true });
+  ok("texte : coupure probable (machine pas lue), passage de minuit", t3 === "Entre le 05/12 23:38 et le 06/12 00:41 (1 h 03 au plus) : le boîtier a redémarré, coupure de courant probable.", t3);
   const t4 = texteCoupure({ depuis: null, retour: "2026-12-10T11:35:15Z", boitier: true, machine: null });
-  ok("texte : sans dernier signe de vie", t4 === "Le boîtier a redémarré le 10/12 à 12:35 (coupure de courant probable).", t4);
-  const t5 = texteCoupure({ depuis: "2026-07-01T10:00:00Z", retour: "2026-07-01T10:20:00Z", boitier: true, machine: true });
-  ok("texte : heure d'été (UTC+2)", /dernier signe de vie 01\/07 12:00, courant revenu à 12:20 \(20 min au plus\)/.test(t5), t5);
+  ok("texte : sans dernier signe de vie", t4 === "Le 10/12 à 12:35 : le boîtier a redémarré, coupure de courant probable.", t4);
+  const t5 = texteCoupure({ depuis: "2026-12-06T21:38:00Z", retour: "2026-12-06T21:48:04Z", boitier: null, machine: true, precis: false });
+  ok("texte : coupure reprise du journal de la machine (soirs d'avant)", t5 === "Le 06/12 entre 22:38:00 et 22:48:04 (10 min 04 s au plus) : coupure notée par la machine.", t5);
+  const t6 = texteCoupure({ depuis: "2026-12-10T20:52:08Z", retour: "2026-12-10T20:53:47.173Z", boitier: true, machine: true, precis: true });
+  ok("texte : coupure du 10/12 au soir (boîtier redémarré avec la machine)", t6 === "Le 10/12 entre 21:52:08 et 21:53:48 (1 min 40 s au plus) : boîtier et machine sans courant.", t6);
+  // plusieurs notifications ensemble (envoi groupé)
+  const cp = (nom: string, texte: string) => ({ type: "coupure", titre: nom + " : coupure de courant", texte });
+  let g = resume([cp("Melrose", "A."), cp("Melrose", "B."), cp("Melrose", "C.")]);
+  ok("groupé : rien que des coupures d'une machine → « Melrose : 3 coupures de courant », une ligne chacune, la plus récente d'abord", g.titre === "Melrose : 3 coupures de courant" && g.texte === "C.\nB.\nA.", g);
+  g = resume([cp("Melrose", "A."), cp("Machine 2", "B.")]);
+  ok("groupé : deux machines → le nom devant chaque ligne", g.titre === "Broodautomate : 2 coupures de courant" && g.texte === "Machine 2 — B.\nMelrose — A.", g);
+  g = resume([cp("Melrose", "A."), { type: "panne", titre: "Melrose : panne", texte: "x" }]);
+  ok("groupé : coupure ET autre chose → résumé habituel (inchangé)", g.titre === "Broodautomate : 2 alertes" && g.texte === "Melrose : coupure de courant · Melrose : panne", g);
+  g = resume([cp("Melrose", "A."), { type: "coupure", titre: "Melrose : Coupure de courant", texte: "La machine a redémarré après une coupure (3 en tout)" }]);
+  ok("groupé : avec l'ancienne notification du compteur EA7 (« Coupure » avec majuscule) : même machine reconnue", g.titre === "Melrose : 2 coupures de courant" && g.texte === "La machine a redémarré après une coupure (3 en tout)\nA.", g);
+  ok("une seule notification : inchangée", JSON.stringify(resume([cp("Melrose", "A.")])) === JSON.stringify({ titre: "Melrose : coupure de courant", texte: "A." }));
+  const L = Array.from({ length: 25 }, (_, i) => cp("Melrose", "Le " + String(i + 1).padStart(2, "0") + "/12 entre 22:38:00 et 22:48:04 (10 min 04 s au plus) : coupure notée par la machine."));
+  g = resume(L);
+  const vues = g.texte.split("\n"), dern = vues[vues.length - 1], m = /^… et (\d+) de plus \(voir l'appli\)$/.exec(dern);
+  ok("groupé : trop long (25) → coupé à " + TEXTE_MAX + " signes au plus, lignes entières, « … et N de plus » (N juste)", g.titre === "Melrose : 25 coupures de courant" && g.texte.length <= TEXTE_MAX && !!m
+    && vues.length - 1 + Number(m && m[1]) === 25 && vues[0].startsWith("Le 25/12") && vues.slice(0, -1).every((x, i) => x === L[24 - i].texte), [g.texte.length, vues.length, dern]);
 }
 
 // ---------- 2. De bout en bout (faux Supabase) ----------
@@ -58,7 +84,9 @@ const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ba-cut2-")), "inges
 fs.writeFileSync(tmp, SRC.replace('import { createClient } from "jsr:@supabase/supabase-js@2";', 'import { createClient } from "' + path.join(ICI, "faux-supabase.ts") + '";'));
 let handler: any; const env: Record<string, string> = {};
 (globalThis as any).Deno = { env: { get: (k: string) => env[k] }, serve: (h: any) => { handler = h; } };
-(globalThis as any).fetch = async () => new Response("{}");
+// appels sortants gardés (messages vers les services de notification : 201 comme Apple/Google ; le reste : « {} »)
+const appels: { url: string; body: any }[] = [];
+(globalThis as any).fetch = async (url: string, o: any) => { appels.push({ url: String(url), body: o && o.body }); return new Response("{}", { status: /push\.apple\.com|googleapis\.com/.test(String(url)) ? 201 : 200 }); };
 const erreurs: string[] = []; const ce = console.error; console.error = (...a: unknown[]) => { const m = a.map(String).join(" "); if (!/ventes\.ts/.test(m)) erreurs.push(m); };
 const { DB } = await import(path.join(ICI, "faux-supabase.ts"));
 await import(tmp);
@@ -75,6 +103,9 @@ const RAW = (pairs: number, partiel = true) => ["DXS*FAS000000001*VA*V1/6*1", "S
   ...(partiel ? ["MA5*BOITIER*PARTIEL"] : []), "G85*5A5A", "SE*20*001*0001", "DXE*1*1"].join("\r\n") + "\r\n";
 const coupuresNotif = () => DB.ba_notifications.filter((n: any) => n.type === "coupure");
 const proche = (a: string, b: number, ms = 5000) => Math.abs(Date.parse(a) - b) < ms;
+// début du texte d'une coupure : « Le JJ/MM entre H et H » ou, après minuit, « Entre le JJ/MM H et le JJ/MM H » (H : hh:mm ou hh:mm:ss)
+const FEN = "(?:Le \\d\\d/\\d\\d entre \\d\\d:\\d\\d(?::\\d\\d)? et \\d\\d:\\d\\d(?::\\d\\d)?|Entre le \\d\\d/\\d\\d \\d\\d:\\d\\d(?::\\d\\d)? et le \\d\\d/\\d\\d \\d\\d:\\d\\d(?::\\d\\d)?)";
+const texteOk = (t: string, duree: string, fin: string) => new RegExp("^" + FEN + " \\(" + duree + " au plus\\) : " + fin + "$").test(t);
 
 // (0) juste après la mise à jour : le boîtier ne connaît pas encore le journal, aucun relevé gardé ; relevé allégé avec 5 coupures
 //     → rien à quoi comparer : PAS de coupure inventée ; le journal (5) est retenu
@@ -88,8 +119,9 @@ let c = DB.ba_coupures[0];
 ok("1. relevé accepté", r.s === 200 && r.j.ok === true, r);
 ok("1. une coupure : depuis = dernier message d'avant, retour = démarrage du boîtier (− 79 s)", DB.ba_coupures.length === 1 && c.depuis === avant && proche(c.retour, Date.now() - 79000), c);
 ok("1. boîtier ET machine (journal 5 → 6), vérifiée, total 6, précise", c.boitier === true && c.machine === true && c.verifie === true && c.total === 6 && c.precis === true, c);
-ok("1. une notification « coupure », pas silencieuse, avec la durée au plus", coupuresNotif().length === 1 && !coupuresNotif()[0].silencieux
-  && /^Melrose : coupure de courant$/.test(coupuresNotif()[0].titre) && /^Boîtier et machine sans courant : dernier signe de vie \d\d\/\d\d \d\d:\d\d, courant revenu à (\d\d\/\d\d )?\d\d:\d\d \(1 h 3[34] au plus\)\.$/.test(coupuresNotif()[0].texte), coupuresNotif());
+ok("1. une notification « coupure », pas silencieuse : la date, le début, la fin, la durée au plus (≥ 1 h : à la minute)", coupuresNotif().length === 1 && !coupuresNotif()[0].silencieux
+  && /^Melrose : coupure de courant$/.test(coupuresNotif()[0].titre) && texteOk(coupuresNotif()[0].texte, "1 h 3[45]", "boîtier et machine sans courant\\.") && !/:\d\d:\d\d/.test(coupuresNotif()[0].texte), coupuresNotif());
+ok("1. coupure notée « annoncée » (notifie_at)", typeof c.notifie_at === "string" && proche(c.notifie_at, Date.now()), c);
 ok("1. le boîtier garde le total du journal (pw 6) et le reste de son état (porte)", dev().info.pw === 6 && dev().info.porte && dev().info.porte.depuis === "2026-12-10T06:23:38.794Z", dev().info);
 ok("1. le relevé est bien gardé", DB.device_reports.length === 2 && DB.device_reports[1].raw.includes("MA5*POW OFF"));
 // (2) le même message renvoyé (réponse perdue) 2 s plus tard : rien de plus
@@ -110,7 +142,7 @@ await post({ k: KEY, premier: true, up: 300, seq: 1 });
 c = DB.ba_coupures[1];
 ok("4. redémarrage noté, en attente du relevé (machine pas encore vérifiée), sans notification", DB.ba_coupures.length === 2 && c.verifie === false && c.machine === null && c.boitier === true && c.depuis === avant && coupuresNotif().length === 1, c);
 await post({ k: KEY, premier: false, up: 301, seq: 2, raw: RAW(0), role: "boitier" });
-ok("4. relevé sans coupure : boîtier seul (machine = non), vérifié, AUCUNE notification", c.verifie === true && c.machine === false && c.total === null && coupuresNotif().length === 1, c);
+ok("4. relevé sans coupure : boîtier seul (machine = non), vérifié, AUCUNE notification, pas « annoncée »", c.verifie === true && c.machine === false && c.total === null && coupuresNotif().length === 1 && c.notifie_at == null, c);
 // (5) redémarrage : signal de vie, puis relevé avec une coupure de plus (7)
 dev().last_seen = iso(Date.now() - 40 * MIN);
 await post({ k: KEY, premier: true, up: 160, seq: 1 });   // démarrage 160 s avant (les autres : 79 s, 300 s, 600 s, 900 s : jamais à moins de 20 s)
@@ -118,7 +150,8 @@ ok("5. redémarrage en attente", DB.ba_coupures.length === 3 && DB.ba_coupures[2
 await post({ k: KEY, premier: false, up: 170, seq: 2, raw: RAW(7), role: "boitier" });
 c = DB.ba_coupures[2];
 ok("5. relevé suivant avec la coupure : machine = oui, total 7, une seule notification", c.verifie === true && c.machine === true && c.total === 7 && coupuresNotif().length === 2, c);
-ok("5. notification « boîtier et machine » (37 min au plus : dernier signe 40 min avant, démarrage 160 s avant)", /Boîtier et machine sans courant .*\((36|37|38) min au plus\)/.test(coupuresNotif()[1].texte), coupuresNotif()[1]);
+ok("5. notification « boîtier et machine » à la seconde (37 min 20 s au plus : dernier signe 40 min avant, démarrage 160 s avant), annoncée",
+  texteOk(coupuresNotif()[1].texte, "37 min 2[0-2] s", "boîtier et machine sans courant\\.") && typeof c.notifie_at === "string", [coupuresNotif()[1], c]);
 // (6) le soir : porte ouverte (envoi de la machine), puis relevé avec une coupure de plus, boîtier PAS redémarré
 await post({ k: KEY, role: "machine", raw: "DXS*FAS000000001*VA*V1/6*1\r\nEA1*EGS*261204*1311\r\nDXE*1*1\r\n" });
 ok("6. envoi de la machine (porte) : pas de coupure", DB.ba_coupures.length === 3);
@@ -126,7 +159,7 @@ avant = dev().last_seen;
 await post({ k: KEY, premier: false, up: 4000, seq: 9, raw: RAW(8), role: "boitier" });
 c = DB.ba_coupures[3];
 ok("6. coupure de la machine seule : depuis = message d'avant (la porte), retour = ce relevé", DB.ba_coupures.length === 4 && c.boitier === false && c.machine === true && c.depuis === avant && proche(c.retour, Date.now()) && c.total === 8, c);
-ok("6. notification « machine coupée, boîtier resté allumé »", coupuresNotif().length === 3 && /^Machine coupée entre \d\d\/\d\d \d\d:\d\d et (\d\d\/\d\d )?\d\d:\d\d \(moins d'1 min au plus\)\. Le boîtier est resté allumé\.$/.test(coupuresNotif()[2].texte), coupuresNotif()[2]);
+ok("6. notification « machine coupée, boîtier resté allumé » (quelques ms entre les deux messages → 1 ou 2 s), annoncée", coupuresNotif().length === 3 && texteOk(coupuresNotif()[2].texte, "[12] s", "machine coupée, boîtier resté allumé\\.") && typeof c.notifie_at === "string", coupuresNotif()[2]);
 await post({ k: KEY, premier: false, up: 4100, seq: 10, raw: RAW(8), role: "boitier" });
 await post({ k: KEY, premier: false, up: 4200, seq: 11, raw: RAW(0), role: "boitier" });
 ok("6. le même relevé renvoyé (réponse perdue), puis un allégé sans coupure : rien de plus", DB.ba_coupures.length === 4 && coupuresNotif().length === 3 && dev().info.pw === 8, dev().info);
@@ -134,7 +167,7 @@ ok("6. le même relevé renvoyé (réponse perdue), puis un allégé sans coupur
 dev().info.pw = 10; dev().last_seen = iso(Date.now() - 20 * MIN);
 await post({ k: KEY, premier: true, up: 600, seq: 1, raw: RAW(0), role: "boitier" });
 c = DB.ba_coupures[4];
-ok("7. journal plein : machine = impossible à dire (null), vérifiée, notifiée « probable »", c.machine === null && c.verifie === true && coupuresNotif().length === 4 && /^Le boîtier a redémarré \(coupure de courant probable\)/.test(coupuresNotif()[3].texte), [c, coupuresNotif()[3]]);
+ok("7. journal plein : machine = impossible à dire (null), vérifiée, notifiée « probable »", c.machine === null && c.verifie === true && coupuresNotif().length === 4 && texteOk(coupuresNotif()[3].texte, "\\d+ min \\d\\d s", "le boîtier a redémarré, coupure de courant probable\\."), [c, coupuresNotif()[3]]);
 // (8) relevés complets : 4 après 3 = coupure de la machine ; puis 4 = rien
 dev().info.pw = 3;
 await post({ k: KEY, premier: false, up: 5000, seq: 20, raw: RAW(4, false), role: "boitier" });
@@ -146,7 +179,7 @@ DB.ba_coupures.push({ id: 9001, device_id: "dev4", machine_id: "FAS-BXZRNPD", de
 const n9 = coupuresNotif().length;
 r = await post({ veille: 1 });
 const c9 = DB.ba_coupures.find((x: any) => x.id === 9001);
-ok("9. veille : vérifiée (machine inconnue) et notifiée « coupure probable »", r.j.ok && c9.verifie === true && c9.machine === null && coupuresNotif().length === n9 + 1 && /probable/.test(coupuresNotif()[n9].texte), [c9, coupuresNotif()[n9]]);
+ok("9. veille : vérifiée (machine inconnue) et notifiée « coupure probable », annoncée", r.j.ok && c9.verifie === true && c9.machine === null && coupuresNotif().length === n9 + 1 && /probable\.$/.test(coupuresNotif()[n9].texte) && typeof c9.notifie_at === "string", [c9, coupuresNotif()[n9]]);
 await post({ veille: 1 });
 ok("9. veille suivante : pas de 2e notification", coupuresNotif().length === n9 + 1);
 // (10) un relevé arrivé plus de 30 min après un redémarrage n'est plus rattaché à lui
@@ -194,6 +227,67 @@ ok("14. sans la table : relevé accepté et gardé, réponse ok, rien d'autre", 
 r = await post({ veille: 1 });
 ok("14. sans la table : la veille marche", r.s === 200 && r.j.ok === true, r);
 DB.ba_coupures = garde;
+
+// (15) les coupures d'avant (reprises du journal de la machine, coupure du 10/12 au soir ajoutée à la main) : annoncées par la veille,
+//      ensemble — UNE notification sur le téléphone, qui les donne toutes, la plus récente d'abord ; jamais le redémarrage du boîtier
+//      seul ; chaque appareil selon ses réglages ; rien en double ; une annonce ratée est reprise à la veille suivante.
+//      Les 8 vraies lignes de la machine #4 (base du 11/12/2026, heures UTC) ; le message est déchiffré comme sur l'iPhone.
+const ece = createRequire(import.meta.url)(path.join(ICI, "../node_modules/http_ece"));
+const bu = (x: Buffer | Uint8Array) => Buffer.from(x).toString("base64url");
+const navigateur = (adresse: string) => { const ecdh = crypto.createECDH("prime256v1"); ecdh.generateKeys(); const auth = crypto.randomBytes(16);
+  return { ecdh, auth, abo: { endpoint: adresse, keys: { p256dh: bu(ecdh.getPublicKey()), auth: bu(auth) } } }; };
+const dechiffrer = (n: any, a: any) => JSON.parse(ece.decrypt(Buffer.from(a.body), { version: "aes128gcm", privateKey: n.ecdh, authSecret: bu(n.auth) }).toString("utf8"));
+DB.ba_notifications.forEach((n: any) => { n.envoye_at = n.envoye_at || iso(Date.now()); });    // celles des essais d'avant : déjà parties
+const vraie = (id: number, depuis: string, retour: string, o: any = {}) => Object.assign({ id, device_id: "dev4", machine_id: "FAS-BXZRNPD", depuis, retour, vu_at: retour,
+  boitier: null, machine: true, verifie: true, total: id, precis: false, notifie_at: null }, o);
+DB.ba_coupures = [
+  vraie(1, "2026-12-05T23:38:03Z", "2026-12-05T23:40:21Z"), vraie(2, "2026-12-06T21:38:00Z", "2026-12-06T21:48:04Z"),
+  vraie(3, "2026-12-07T22:33:41Z", "2026-12-07T22:35:27Z"), vraie(4, "2026-12-08T22:00:16Z", "2026-12-08T22:02:32Z"),
+  vraie(5, "2026-12-09T21:54:21Z", "2026-12-09T21:56:12Z"),
+  vraie(6, "2026-12-10T10:01:00Z", "2026-12-10T11:35:15.951Z", { boitier: true, precis: true, vu_at: "2026-12-10T11:36:35Z" }),
+  vraie(7, "2026-12-10T09:55:38.949Z", "2026-12-10T09:55:42.214Z", { boitier: true, machine: false, total: 5, precis: true, vu_at: "2026-12-10T09:57:01.501Z" }),
+  vraie(8, "2026-12-10T20:52:08Z", "2026-12-10T20:53:47.173Z", { boitier: true, precis: true, total: 7, vu_at: "2026-12-10T20:56:07Z" })];
+const iphone = navigateur("https://web.push.apple.com/IPHONE-AMOR"), bureau = navigateur("https://fcm.googleapis.com/fcm/send/BUREAU");
+DB.ba_push_tokens.push({ token: JSON.stringify(iphone.abo), appareil: "web-ios", operateur: false, prefs: {} },
+  { token: JSON.stringify(bureau.abo), appareil: "web", operateur: false, prefs: { alertes: false } });     // celui-ci a coupé « alertes »
+appels.length = 0;
+const n15 = coupuresNotif().length;
+r = await post({ veille: 1 });
+const ann = coupuresNotif().slice(n15);
+ok("15. veille : 7 annonces (5 soirs d'avant, 10/12 midi, 10/12 au soir) ; rien pour le redémarrage du boîtier seul (7)", r.j.ok && ann.length === 7
+  && DB.ba_coupures.filter((x: any) => x.notifie_at).map((x: any) => x.id).join() === "1,2,3,4,5,6,8" && DB.ba_coupures.find((x: any) => x.id === 7).notifie_at == null, DB.ba_coupures.map((x: any) => [x.id, x.notifie_at]));
+ok("15. chaque annonce : « Melrose : coupure de courant », pas silencieuse, clé = boîtier + heure du retour, dans l'ordre des dates",
+  ann.every((n: any, i: number) => n.titre === "Melrose : coupure de courant" && !n.silencieux && n.cle === "coupure|dev4|" + new Date(DB.ba_coupures.filter((x: any) => x.id !== 7)[i].retour).toISOString()), ann.map((n: any) => n.cle));
+const versI = appels.filter(a => a.url === iphone.abo.endpoint), versB = appels.filter(a => a.url === bureau.abo.endpoint);
+ok("15. UN seul message pour les 7 vers l'iPhone ; rien vers l'appareil qui a coupé les alertes", versI.length === 1 && versB.length === 0, appels.map(a => a.url));
+const recu = versI.length ? dechiffrer(iphone, versI[0]) : {};
+const ATTENDU = [
+  "Le 10/12 entre 21:52:08 et 21:53:48 (1 min 40 s au plus) : boîtier et machine sans courant.",
+  "Le 10/12 entre 11:01 et 12:36 (1 h 35 au plus) : boîtier et machine sans courant.",
+  "Le 09/12 entre 22:54:21 et 22:56:12 (1 min 51 s au plus) : coupure notée par la machine.",
+  "Le 08/12 entre 23:00:16 et 23:02:32 (2 min 16 s au plus) : coupure notée par la machine.",
+  "Le 07/12 entre 23:33:41 et 23:35:27 (1 min 46 s au plus) : coupure notée par la machine.",
+  "Le 06/12 entre 22:38:00 et 22:48:04 (10 min 04 s au plus) : coupure notée par la machine.",
+  "Le 06/12 entre 00:38:03 et 00:40:21 (2 min 18 s au plus) : coupure notée par la machine."];
+ok("15. reçu sur l'iPhone : « Melrose : 7 coupures de courant », les 7 dates avec début, fin et durée, la plus récente d'abord, page Alertes",
+  recu.titre === "Melrose : 7 coupures de courant" && recu.texte === ATTENDU.join("\n") && recu.vue === "alerts", recu);
+ok("15. la cloche de l'appli : une ligne par coupure, même texte", ann.map((n: any) => n.texte).reverse().join("\n") === ATTENDU.join("\n"), ann.map((n: any) => n.texte));
+ok("15. annonces marquées envoyées", ann.every((n: any) => n.envoye_at));
+appels.length = 0;
+r = await post({ veille: 1 });
+ok("15. veille suivante : rien de plus (ni annonce, ni message)", r.j.ok && coupuresNotif().length === n15 + 7 && appels.length === 0, appels.map(a => a.url));
+// une annonce ratée (table des notifications en panne) : la coupure reste à annoncer, reprise à la veille suivante
+const t9 = Math.floor(Date.now() / 1000) * 1000;      // à la seconde pile : 2 min 00 s exactement
+DB.ba_coupures.push(vraie(9, iso(t9 - 12 * MIN), iso(t9 - 10 * MIN), { boitier: true, precis: true, total: 8, vu_at: iso(t9 - 9 * MIN) }));
+const gardeN = DB.ba_notifications; delete DB.ba_notifications;
+r = await post({ veille: 1 });
+ok("15. notifications en panne : veille ok, coupure PAS notée annoncée", r.s === 200 && r.j.ok && DB.ba_coupures.find((x: any) => x.id === 9).notifie_at == null, r);
+DB.ba_notifications = gardeN; appels.length = 0;
+r = await post({ veille: 1 });
+const c15 = DB.ba_coupures.find((x: any) => x.id === 9), seule = appels.filter(a => a.url === iphone.abo.endpoint);
+const recu2 = seule.length ? dechiffrer(iphone, seule[0]) : {};
+ok("15. réparé : annoncée à la veille suivante, un message (une seule coupure : son titre et son texte)", typeof c15.notifie_at === "string" && coupuresNotif().length === n15 + 8 && seule.length === 1
+  && recu2.titre === "Melrose : coupure de courant" && texteOk(recu2.texte, "2 min 00 s", "boîtier et machine sans courant\\."), [c15, recu2]);
 console.error = ce;
 ok("aucune erreur inattendue dans les journaux (sauf table absente en 14)", erreurs.every(m => /ba_coupures|does not exist/.test(m)), erreurs);
 

@@ -11,7 +11,7 @@ self.addEventListener("push", e => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_x) { try { d = { texte: e.data.text() }; } catch (_y) { d = {}; } }
   e.waitUntil(self.registration.showNotification(String(d.titre || "Broodautomate").slice(0, 120), {
-    body: String(d.texte || "Nouvelle alerte").slice(0, 400),
+    body: String(d.texte || "Nouvelle alerte").slice(0, 1000),          // v5.39 : 1000 (comme la fonction « ingest ») : liste des coupures
     icon: "icons/icon-192.png",
     data: { vue: d.vue || "alerts", page: /^(index|operateur)\.html$/.test(d.page || "") ? d.page : "index.html" }
   }));

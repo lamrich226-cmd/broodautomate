@@ -50,7 +50,7 @@ ok("push en texte simple : affichée quand même (iPhone exige une notification 
 await sw.lance("push", { data: null });
 ok("push sans contenu : notification générique affichée (jamais de message silencieux)", sw.affichees.length === 3 && sw.affichees[2].t === "Broodautomate" && !!sw.affichees[2].o.body, sw.affichees[2]);
 await sw.lance("push", { data: { json: () => ({ titre: "x".repeat(500), texte: "y".repeat(2000), page: "https://evil.example/x.html" }) } });
-ok("titre et texte trop longs coupés ; page étrangère remplacée par index.html", sw.affichees[3].t.length === 120 && sw.affichees[3].o.body.length === 400 && sw.affichees[3].o.data.page === "index.html");
+ok("titre et texte trop longs coupés (titre 120 ; texte 1 000 depuis la v5.39 : liste des coupures) ; page étrangère remplacée par index.html", sw.affichees[3].t.length === 120 && sw.affichees[3].o.body.length === 1000 && sw.affichees[3].o.data.page === "index.html", [sw.affichees[3].t.length, sw.affichees[3].o.body.length]);
 let ferme = 0; const notif = (page) => ({ close: () => ferme++, data: { vue: "alerts", page } });
 sw = monSW([{ id: "c1" }]);
 await sw.lance("notificationclick", { notification: notif("index.html") });

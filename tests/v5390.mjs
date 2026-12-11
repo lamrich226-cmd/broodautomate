@@ -140,14 +140,16 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   console.log("\n== 3. Textes");
   await A.p.evaluate(() => { BA.Shell.state.alertFilter = "all"; BA.Shell.state.alertCat = "all"; BA.Shell.go("alerts"); }); await sleep(700);
   let txt = await A.p.innerText("#app-main");
-  const hm = ms => new Date(ms).toLocaleTimeString("fr-BE", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Europe/Brussels" }).replace(".", ":");
+  // heure belge « hh:mm:ss » (comme l'appli et la notification : début arrondi vers le bas, fin vers le haut, à la seconde sous 1 h)
+  const hms = ms => { const p = {}; new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Brussels", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).forEach(x => { p[x.type] = x.value; }); return p.hour + ":" + p.minute + ":" + p.second; };
+  const bas = ms => Math.floor(ms / 1000) * 1000, haut = ms => Math.ceil(ms / 1000) * 1000;
   ok("titre « Coupure de courant »", (txt.match(/Coupure de courant\b(?! enregistrée)/g) || []).length >= 8, (txt.match(/Coupure de courant.*/g) || []).slice(0, 3));
-  ok("aujourd'hui : boîtier et machine sans courant, dernier signe de vie, retour, 34 min au plus",
-    new RegExp("Le boîtier et la machine ont été sans courant\\. Dernier signe de vie : \\d\\d/\\d\\d " + hm(now - 95 * MIN) + " ; courant revenu à " + hm(now - 61 * MIN) + "\\. Durée : 3[34] min au plus\\.").test(txt), txt.match(/Le boîtier et la machine.*/));
-  ok("soirs d'avant : coupure notée entre le message d'avant et le relevé qui la montre, durée sur les minutes affichées",
-    /La machine a noté une coupure entre \d\d\/\d\d 22:54 \(message reçu juste avant\) et 22:56 \(relevé qui la montre\) : 2 min au plus\./.test(txt)
-    && /entre \d\d\/\d\d 22:38 \(message reçu juste avant\) et 22:48 \(relevé qui la montre\) : 10 min au plus\./.test(txt), txt.match(/La machine a noté une coupure.*/g));
-  ok("machine coupée, boîtier resté allumé", /La machine a été coupée entre \d\d\/\d\d \d\d:\d\d et \d\d:\d\d \(2 min au plus\)\. Le boîtier est resté allumé\./.test(txt), txt.match(/La machine a été coupée.*/));
+  ok("aujourd'hui : boîtier et machine sans courant, dernier signe de vie, retour (à la seconde : moins d'1 h), 34 min au plus",
+    new RegExp("Le boîtier et la machine ont été sans courant\\. Dernier signe de vie : \\d\\d/\\d\\d " + hms(bas(now - 95 * MIN)) + " ; courant revenu à " + hms(haut(now - 61 * MIN)) + "\\. Durée : 34 min " + String(Math.round((haut(now - 61 * MIN) - bas(now - 95 * MIN)) / 1000) % 60).padStart(2, "0") + " s au plus\\.").test(txt), txt.match(/Le boîtier et la machine.*/));
+  ok("soirs d'avant : coupure notée entre le message d'avant et le relevé qui la montre, à la seconde (mêmes heures et durée que la notification)",
+    /La machine a noté une coupure entre \d\d\/\d\d 22:54:21 \(message reçu juste avant\) et 22:56:12 \(relevé qui la montre\) : 1 min 51 s au plus\./.test(txt)
+    && /entre \d\d\/\d\d 22:38:00 \(message reçu juste avant\) et 22:48:04 \(relevé qui la montre\) : 10 min 04 s au plus\./.test(txt), txt.match(/La machine a noté une coupure.*/g));
+  ok("machine coupée, boîtier resté allumé", /La machine a été coupée entre \d\d\/\d\d \d\d:\d\d:\d\d et \d\d:\d\d:\d\d \(2 min 0[01] s au plus\)\. Le boîtier est resté allumé\./.test(txt), txt.match(/La machine a été coupée.*/));
   await A.p.screenshot({ path: path.join(OUT, "alertes-fr.png"), fullPage: false });
   await A.p.evaluate(() => { BA.I18n.set("nl", "admin"); BA.Shell.go("alerts"); }); await sleep(600);
   txt = await A.p.innerText("#app-main");
@@ -159,6 +161,8 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   await A.p.click("[data-tq-tab=boxes]"); await sleep(500);
   txt = await A.p.innerText("#app-main");
   ok("détail du boîtier : liste des coupures et redémarrages (le redémarrage seul y est)", /Coupures de courant et redémarrages/.test(txt) && /redémarrage du boîtier seul \(pas de coupure de la machine\)/.test(txt) && /boîtier et machine sans courant/.test(txt) && /machine coupée, boîtier allumé/.test(txt) && /l'horloge de la machine est arrêtée/.test(txt), txt.match(/Coupures de courant[\s\S]{0,600}/));
+  ok("détail du boîtier : début, fin et durée comme la notification (10/12 soir d'avant : 22:38:00 → 22:48:04 · 10 min 04 s)",
+    /\d\d\/\d\d 22:38:00 → 22:48:04 · 10 min 04 s au plus — coupure notée par la machine/.test(txt) && new RegExp("\\d\\d/\\d\\d " + hms(bas(now - 95 * MIN)) + " → " + hms(haut(now - 61 * MIN)) + " · 34 min \\d\\d s au plus — boîtier et machine sans courant").test(txt), txt.match(/\d\d\/\d\d [\d:]+ → .*/g));
   await A.p.screenshot({ path: path.join(OUT, "technique-boitier.png"), fullPage: false });
   await A.p.locator(".bx-cuts").first().screenshot({ path: path.join(OUT, "technique-coupures.png") });
 

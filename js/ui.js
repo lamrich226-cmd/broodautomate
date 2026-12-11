@@ -36,6 +36,18 @@ window.BA = window.BA || {};
       if (ms < M.H) return Math.floor(ms / M.MIN) + " min";
       return Math.floor(ms / M.H) + " h " + pad(Math.floor(ms % M.H / M.MIN));
     },
+    // v5.39 : fenêtre d'une coupure de courant, même règle que la notification (fonction « ingest », fenetreCoupure) : à la seconde si
+    // elle fait moins d'1 h, sinon à la minute ; début arrondi vers le bas, fin vers le haut (la vraie coupure est DANS la fenêtre, et
+    // la durée « au plus » est l'écart des heures affichées) ; la date de la fin seulement si ce n'est pas le même jour
+    cutWin(dep, ret) {
+      const fen = u => { const a = Math.floor(dep / u) * u; return { u, a, b: Math.max(a + u, Math.ceil(ret / u) * u) }; };
+      let w = fen(1000);
+      if (w.b - w.a >= M.H) w = fen(M.MIN);
+      const sec = w.u === 1000, h = sec ? F.clock : F.time, j = ms => { const d = new Date(ms); return pad(d.getDate()) + "/" + pad(d.getMonth() + 1); };
+      const s = Math.round((w.b - w.a) / 1000), m = Math.floor(s / 60);
+      return { dep: j(w.a) + " " + h(w.a), ret: M.dayKey(w.a) === M.dayKey(w.b) ? h(w.b) : j(w.b) + " " + h(w.b),
+        dur: sec ? (m ? m + " min " + pad(s % 60) + " s" : s + " s") : Math.floor(m / 60) + " h " + pad(m % 60) };
+    },
     countdown(ms) { ms = Math.max(0, ms); const s = Math.ceil(ms / 1000); return pad(Math.floor(s / 60)) + ":" + pad(s % 60); },
     eur(v) { return Number(v || 0).toLocaleString(loc(), { style: "currency", currency: "EUR" }); },
     num(v, d) { return Number(v || 0).toLocaleString(loc(), { maximumFractionDigits: d == null ? 0 : d }); },
@@ -915,10 +927,8 @@ window.BA = window.BA || {};
   function cutTxt(d) {
     const ret = Number(d.ret) || 0, dep = Number(d.dep) || 0;
     if (!dep) return t("ev_cut_nodep", { ret: F.dt(ret) });
-    // durée comptée sur les minutes affichées (22:54 → 22:56 = 2 min, quelles que soient les secondes), comme la notification
-    const dm = (Math.floor(ret / M.MIN) - Math.floor(dep / M.MIN)) * M.MIN;
-    const v = { dep: F.dt(dep), ret: M.dayKey(dep) === M.dayKey(ret) ? F.time(ret) : F.dt(ret), dur: dm < M.MIN ? t("ev_cut_lt1") : F.age(dm) };
-    return t(d.boite === false ? "ev_cut_mach" : d.precis === false ? "ev_cut_rel" : d.conf === true ? "ev_cut_both" : "ev_cut_prob", v);
+    // mêmes heures et même durée que la notification (F.cutWin)
+    return t(d.boite === false ? "ev_cut_mach" : d.precis === false ? "ev_cut_rel" : d.conf === true ? "ev_cut_both" : "ev_cut_prob", F.cutWin(dep, ret));
   }
   const evTitle = (s, e) => t("ev_" + e.code, evVars(s, e));
   function eventHtml(s, e, withActions, withTrash) {

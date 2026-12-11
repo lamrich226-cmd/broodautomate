@@ -108,6 +108,23 @@ ok("l'autre machine (1er relevé allégé avec 3 coupures, puis les mêmes) : au
 await q(`insert into public.ba_coupures (device_id, machine_id, retour) values ('${D7}', 'FAS-7', now())`);
 await q(`delete from public.devices where id = '${D7}'`);
 ok("un boîtier effacé emporte ses coupures (et rien d'autre)", (await q("select count(*)::int as n from public.ba_coupures")).rows[0].n === 7 && (await q("select count(*)::int as n from public.ba_coupures where machine_id = 'FAS-7'")).rows[0].n === 0);
+// v5.39 : colonne notifie_at (coupure annoncée) — vide pour les reprises (la veille les annonce), ajoutée aussi à une table d'avant
+ok("reprises : pas encore annoncées (notifie_at vide)", (await q("select count(*)::int as n from public.ba_coupures where notifie_at is null and precis = false")).rows[0].n === 6);
+const ALTER = V539.filter(l => /^alter table public\.ba_coupures add column if not exists notifie_at timestamptz;$/.test(l));
+ok("v539.sql : la colonne notifie_at est aussi ajoutée à une table créée avant elle (commande « add column if not exists »)", ALTER.length === 1, V539.filter(l => /notifie_at/.test(l)));
+await q("alter table public.ba_coupures drop column notifie_at");
+for (const c of ALTER) await q(c);
+for (const c of ALTER) await q(c);   // relancée : sans effet
+const col = (await q("select data_type from information_schema.columns where table_name = 'ba_coupures' and column_name = 'notifie_at'")).rows;
+ok("colonne notifie_at remise (timestamptz), relancée sans erreur, données gardées", col.length === 1 && /timestamp with time zone/.test(col[0].data_type) && (await q("select count(*)::int as n from public.ba_coupures")).rows[0].n === 7, col);
+await q("set role service_role");
+r = await essai(`update public.ba_coupures set notifie_at = now() where precis = false and machine = true`);
+ok("fonction « ingest » (rôle service) : note les coupures annoncées", r.ok && r.n === 6, r);
+await q("reset role");
+await comme("authenticated", {});
+r = await essai("update public.ba_coupures set notifie_at = null");
+ok("compte connecté : ne peut pas « désannoncer » une coupure", !r.ok || r.n === 0, r);
+await q("reset role");
 const idx = (await q("select indexname from pg_indexes where tablename = 'ba_coupures' order by 1")).rows.map(x => x.indexname);
 ok("index par machine et par boîtier", idx.includes("ba_coupures_machine") && idx.includes("ba_coupures_device"), idx);
 console.log(ko ? "\n" + ko + " ÉCHEC(S)" : "\nTOUT EST OK");
