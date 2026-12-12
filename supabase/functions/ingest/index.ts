@@ -519,7 +519,7 @@ async function suivreCoupures(boitier: any, b: any, p: Pow, av: Journal): Promis
         boitier: true, machine: p.releve ? nouvelle : null, verifie: p.releve, total, precis: true };
       const { data: d1, error } = await admin.from("ba_coupures").insert(c).select("id");
       if (error) { console.error("ba_coupures", error.message); return null; }
-      return c.verifie && c.machine !== false ? { ...c, id: idDe(d1) } : null;
+      return c.verifie && c.machine === true ? { ...c, id: idDe(d1) } : null;       // v5.39.2 : seulement si la machine a, elle aussi, noté la coupure
     }
     if (!p.releve) return null;
     const { data: attente, error: e1 } = await admin.from("ba_coupures").select("id, depuis, retour, boitier, precis")
@@ -529,7 +529,7 @@ async function suivreCoupures(boitier: any, b: any, p: Pow, av: Journal): Promis
       const a = attente[0];
       const { error } = await admin.from("ba_coupures").update({ verifie: true, machine: nouvelle, total }).eq("id", a.id);
       if (error) { console.error("ba_coupures", error.message); return null; }
-      return nouvelle !== false ? { id: a.id, depuis: a.depuis, retour: a.retour, boitier: a.boitier, machine: nouvelle, precis: a.precis } : null;
+      return nouvelle === true ? { id: a.id, depuis: a.depuis, retour: a.retour, boitier: a.boitier, machine: nouvelle, precis: a.precis } : null;
     }
     if (nouvelle !== true) return null;
     const c = { device_id: boitier.id, machine_id: boitier.machine_id, depuis: boitier.last_seen || null, retour: isoDe(maintenant), vu_at: isoDe(maintenant),
@@ -554,27 +554,27 @@ async function notifierCoupure(boitier: any, c: Coupure): Promise<void> {
   const { error: e2 } = await admin.from("ba_coupures").update({ notifie_at: new Date().toISOString() }).eq("id", c.id);
   if (e2) console.error("ba_coupures (annoncée)", e2.message);
 }
-// Veille : redémarrage du boîtier toujours sans relevé après 30 min (la machine ne répond pas ?) → « coupure probable », annoncée
+// Veille : redémarrage du boîtier toujours sans relevé après 30 min (la machine ne répond pas ?) → noté « vérifié » SANS notification
+// (v5.39.2 : un redémarrage du boîtier seul ne prévient plus ; il reste dans l'historique, liste Boîtiers 4G). La machine reste « inconnue » (null).
 async function coupuresEnAttente(): Promise<void> {
   try {
-    const { data, error } = await admin.from("ba_coupures").select("id, device_id, depuis, retour, boitier, precis").eq("verifie", false)
+    const { data, error } = await admin.from("ba_coupures").select("id").eq("verifie", false)
       .lt("vu_at", isoDe(Date.now() - ATTENTE_MS)).limit(20);
     if (error) return;                                       // table pas encore créée (v539.sql)
     for (const c of data || []) {
-      const { error: e2 } = await admin.from("ba_coupures").update({ verifie: true }).eq("id", c.id);
-      if (e2) continue;
-      const { data: d } = await admin.from("devices").select("id, name, machine_id").eq("id", c.device_id).maybeSingle();
-      if (d) await notifierCoupure(d, { id: c.id, depuis: c.depuis, retour: c.retour, boitier: c.boitier, machine: null, precis: c.precis });
+      const { error: e2 } = await admin.from("ba_coupures").update({ verifie: true, notifie_at: new Date().toISOString() }).eq("id", c.id);
+      if (e2) console.error("ba_coupures (en attente)", e2.message);
     }
   } catch (e) { console.error("coupures en attente", e); }
 }
 // Veille : coupures décidées mais pas encore annoncées (les anciennes, notées avant la mise en place, une coupure ajoutée à la main,
-// une annonce qui a échoué) → annoncées, la plus ancienne d'abord. Jamais un redémarrage du boîtier SEUL (machine = non).
+// une annonce qui a échoué) → annoncées, la plus ancienne d'abord. Seulement si la machine a aussi noté la coupure (machine = oui) :
+// jamais un redémarrage du boîtier SEUL (machine = non) ni inconnu (v5.39.2).
 // Toutes celles d'une même veille partent ensemble : UNE notification sur le téléphone, qui les donne toutes (voir « resume »).
 async function coupuresAAnnoncer(): Promise<void> {
   try {
     const { data, error } = await admin.from("ba_coupures").select("id, device_id, machine_id, depuis, retour, boitier, machine, precis")
-      .eq("verifie", true).is("notifie_at", null).not("machine", "is", false).order("retour").limit(20);
+      .eq("verifie", true).is("notifie_at", null).eq("machine", true).order("retour").limit(20);
     if (error) return;                                       // table ou colonne « notifie_at » pas encore créée (v539.sql)
     // deno-lint-ignore no-explicit-any
     const boitiers = new Map<string, any>();
@@ -591,6 +591,8 @@ async function coupuresAAnnoncer(): Promise<void> {
 // v5.39.1 : le BOÎTIER redémarre trop souvent tout seul (la machine n'a pas été coupée) : REDEM_N redémarrages en 24 h → UNE alerte
 // (type « info », catégorie « boîtier » des réglages). Un redémarrage isolé reste seulement dans l'historique (liste Boîtiers 4G).
 // La clé de l'alerte est l'heure du plus ancien redémarrage des dernières 24 h : tant qu'il compte, pas de 2e alerte pour la même série.
+// v5.39.2 : alerte COUPÉE à la demande d'Amor (« le redémarrage du boîtier ne fait aucune alerte ») ; tout reste dans l'historique. Remettre true pour la rétablir.
+const ALERTE_REDEMARRAGES = false;
 const REDEM_N = 3, REDEM_MS = 24 * 3600 * 1000;
 function alerteRedemarrages(retours: string[], maintenant: number): { cle: string; texte: string } | null {
   const l = retours.map((r) => Date.parse(r)).filter((t) => Number.isFinite(t) && t > maintenant - REDEM_MS && t <= maintenant + 60000).sort((a, b) => a - b);
@@ -693,7 +695,7 @@ async function veille(): Promise<void> {
   await ajouter(lignes);
   await coupuresEnAttente();  // v5.39
   await coupuresAAnnoncer();  // v5.39 : les coupures pas encore annoncées (les anciennes comprises)
-  await redemarragesRepetes(); // v5.39.1 : le boîtier redémarre seul 3 fois en 24 h → une alerte
+  if (ALERTE_REDEMARRAGES) await redemarragesRepetes(); // v5.39.1 : le boîtier redémarre seul 3 fois en 24 h → une alerte (coupée en v5.39.2)
   await envoyerEnAttente();
 }
 

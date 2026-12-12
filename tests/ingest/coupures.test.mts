@@ -163,25 +163,25 @@ ok("6. notification « machine coupée, boîtier resté allumé » (quelques ms 
 await post({ k: KEY, premier: false, up: 4100, seq: 10, raw: RAW(8), role: "boitier" });
 await post({ k: KEY, premier: false, up: 4200, seq: 11, raw: RAW(0), role: "boitier" });
 ok("6. le même relevé renvoyé (réponse perdue), puis un allégé sans coupure : rien de plus", DB.ba_coupures.length === 4 && coupuresNotif().length === 3 && dev().info.pw === 8, dev().info);
-// (7) journal plein (10) : redémarrage puis relevé sans lignes → « coupure probable »
+// (7) journal plein (10) : redémarrage puis relevé sans lignes → machine inconnue : noté, SANS notification (v5.39.2)
 dev().info.pw = 10; dev().last_seen = iso(Date.now() - 20 * MIN);
 await post({ k: KEY, premier: true, up: 600, seq: 1, raw: RAW(0), role: "boitier" });
 c = DB.ba_coupures[4];
-ok("7. journal plein : machine = impossible à dire (null), vérifiée, notifiée « probable »", c.machine === null && c.verifie === true && coupuresNotif().length === 4 && texteOk(coupuresNotif()[3].texte, "\\d+ min \\d\\d s", "le boîtier a redémarré, coupure de courant probable\\."), [c, coupuresNotif()[3]]);
+ok("7. journal plein : machine = impossible à dire (null), vérifiée, notée dans l'historique, AUCUNE notification (v5.39.2)", c.machine === null && c.verifie === true && coupuresNotif().length === 3, [c, coupuresNotif().length]);
 // (8) relevés complets : 4 après 3 = coupure de la machine ; puis 4 = rien
 dev().info.pw = 3;
 await post({ k: KEY, premier: false, up: 5000, seq: 20, raw: RAW(4, false), role: "boitier" });
 ok("8. relevé complet 3 → 4 : coupure de la machine seule", DB.ba_coupures.length === 6 && DB.ba_coupures[5].boitier === false && DB.ba_coupures[5].total === 4 && dev().info.pw === 4, DB.ba_coupures[5]);
 await post({ k: KEY, premier: false, up: 5100, seq: 21, raw: RAW(4, false), role: "boitier" });
 ok("8. relevé complet 4 → 4 : rien", DB.ba_coupures.length === 6);
-// (9) veille : redémarrage toujours sans relevé après 30 min (machine pas lue) → « probable », notifiée une fois
+// (9) veille : redémarrage toujours sans relevé après 30 min (machine pas lue) → noté « vérifié », SANS notification (v5.39.2)
 DB.ba_coupures.push({ id: 9001, device_id: "dev4", machine_id: "FAS-BXZRNPD", depuis: iso(Date.now() - 80 * MIN), retour: iso(Date.now() - 41 * MIN), vu_at: iso(Date.now() - 40 * MIN), boitier: true, machine: null, verifie: false, total: null, precis: true });
 const n9 = coupuresNotif().length;
 r = await post({ veille: 1 });
 const c9 = DB.ba_coupures.find((x: any) => x.id === 9001);
-ok("9. veille : vérifiée (machine inconnue) et notifiée « coupure probable », annoncée", r.j.ok && c9.verifie === true && c9.machine === null && coupuresNotif().length === n9 + 1 && /probable\.$/.test(coupuresNotif()[n9].texte) && typeof c9.notifie_at === "string", [c9, coupuresNotif()[n9]]);
+ok("9. veille : vérifiée (machine inconnue), notée traitée, AUCUNE notification (v5.39.2)", r.j.ok && c9.verifie === true && c9.machine === null && coupuresNotif().length === n9 && typeof c9.notifie_at === "string", [c9, coupuresNotif().length - n9]);
 await post({ veille: 1 });
-ok("9. veille suivante : pas de 2e notification", coupuresNotif().length === n9 + 1);
+ok("9. veille suivante : toujours rien", coupuresNotif().length === n9);
 // (10) un relevé arrivé plus de 30 min après un redémarrage n'est plus rattaché à lui
 DB.ba_coupures.push({ id: 9002, device_id: "dev4", machine_id: "FAS-BXZRNPD", depuis: iso(Date.now() - 60 * MIN), retour: iso(Date.now() - 31 * MIN), vu_at: iso(Date.now() - 31 * MIN), boitier: true, machine: null, verifie: false, total: null, precis: true });
 dev().info.pw = 4;
@@ -302,26 +302,16 @@ ok("16. 2 redémarrages seuls en 24 h (+1 vieux) : pas d'alerte, pas de message"
 DB.ba_coupures.push(seul(23, T0 - 1 * 3600 * 1000));
 appels.length = 0;
 r = await post({ veille: 1 });
-const al = infosRedem().slice(n16), rec = appels.filter(a => a.url === iphone.abo.endpoint), recBureau = appels.filter(a => a.url === bureau.abo.endpoint);
-ok("16. 3e redémarrage seul : UNE alerte « le boîtier redémarre souvent » (clé = le plus ancien des 3), pas silencieuse",
-  al.length === 1 && al[0].titre === "Melrose : le boîtier redémarre souvent" && al[0].silencieux === false && al[0].cle === "redem|dev4|" + iso(T0 - 10 * 3600 * 1000), al);
-ok("16. le texte donne le nombre, les 3 heures et la piste (alimentation, 4G, antenne) ; le vieux redémarrage n'est pas compté",
-  /^3 redémarrages du boîtier en 24 h, sans coupure de la machine \(\d\d\/\d\d \d\d:\d\d, \d\d\/\d\d \d\d:\d\d, \d\d\/\d\d \d\d:\d\d\)\. Alimentation du boîtier, signal 4G ou antenne \?$/.test(al[0].texte), al[0] && al[0].texte);
-const recu16 = rec.length ? dechiffrer(iphone, rec[0]) : {};
-ok("16. reçue sur l'iPhone (un seul message) ; l'appareil qui a coupé « alertes » la reçoit aussi (catégorie « boîtier »)",
-  rec.length === 1 && recu16.titre === "Melrose : le boîtier redémarre souvent" && recBureau.length === 1 && al[0].envoye_at, [rec.length, recBureau.length, recu16]);
-appels.length = 0;
-r = await post({ veille: 1 });
-ok("16. veille suivante : rien de plus", r.j.ok && infosRedem().length === n16 + 1 && appels.length === 0);
+ok("16. v5.39.2 : 3 redémarrages seuls en 24 h : AUCUNE alerte (coupée à la demande d'Amor), rien sur les téléphones", r.j.ok && infosRedem().length === n16 && appels.length === 0, [infosRedem().length - n16, appels.map(a => a.url)]);
 DB.ba_coupures.push(seul(24, T0 - 2 * MIN));
 r = await post({ veille: 1 });
-ok("16. 4e redémarrage de la même série : pas de 2e alerte", r.j.ok && infosRedem().length === n16 + 1, infosRedem().slice(n16));
+ok("16. 4 redémarrages seuls : toujours aucune alerte ; les lignes restent dans l'historique", r.j.ok && infosRedem().length === n16 && DB.ba_coupures.filter((x: any) => x.machine === false && x.id >= 20).length === 5, infosRedem().slice(n16));
 // une coupure de courant (machine coupée aussi) ou un redémarrage pas encore vérifié ne comptent pas
 DB.ba_coupures = DB.ba_coupures.filter((x: any) => !(x.id >= 20 && x.id <= 24));
 DB.ba_coupures.push(seul(30, T0 - 3 * MIN), seul(31, T0 - 2 * MIN), vraie(32, iso(T0 - 90000), iso(T0 - MIN), { boitier: true, machine: true, precis: true }),
   Object.assign(seul(33, T0 - 30000), { verifie: false, machine: null }));
 r = await post({ veille: 1 });
-ok("16. 2 redémarrages seuls + 1 coupure machine + 1 pas vérifié : pas d'alerte", r.j.ok && infosRedem().length === n16 + 1, infosRedem().slice(n16));
+ok("16. 2 redémarrages seuls + 1 coupure machine + 1 pas vérifié : pas d'alerte", r.j.ok && infosRedem().length === n16, infosRedem().slice(n16));
 // sans la table : la veille marche
 const gardeC = DB.ba_coupures; delete DB.ba_coupures;
 r = await post({ veille: 1 });
