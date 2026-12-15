@@ -15,7 +15,7 @@
 // ============================================================
 
 const BA_CONFIG = {
-  app: { name: "Broodautomate", version: "5.39.3" },
+  app: { name: "Broodautomate", version: "5.39.4" },
   currency: "EUR",
   // v5.38 : fuseau horaire des machines : les jours (ventes du jour, historique, prévisions) sont comptés à cette heure-là,
   // même si l'appareil qui lit les relevés est dans un autre pays

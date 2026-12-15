@@ -1,5 +1,5 @@
 // ============================================================
-// BROODAUTOMATE v5.39.3 — Textes (FR / NL / EN) : coupures de courant
+// BROODAUTOMATE v5.39.4 — Textes (FR / NL / EN) : coupures de courant
 // L'heure vient du boîtier (dernier signe de vie, redémarrage) : l'horloge de la machine est arrêtée.
 // ============================================================
 (function () {
@@ -16,6 +16,7 @@
     ev_cut_rel: "La machine a noté une coupure entre {dep} (message reçu juste avant) et {ret} (relevé qui la montre) : {dur} au plus.",
     ev_cut_prob: "Le boîtier a redémarré (la machine n'a noté aucune coupure de courant). Dernier signe de vie : {dep} ; redémarrage à {ret} ({dur} au plus).",
     ev_POWER_BOX: "Redémarrage du boîtier",
+    ev_cut_long: "Le boîtier et la machine n'ont plus eu de courant (coupure probable, la machine n'a pas pu le confirmer). Dernier signe de vie : {dep} ; retour à {ret} ({dur} au plus).",
     ev_cut_nodep: "Le boîtier a redémarré le {ret} (la machine n'a noté aucune coupure de courant).",
     // détail d'un boîtier (Technique → Boîtiers 4G)
     bx_cut_head: "Coupures de courant et redémarrages",
@@ -25,6 +26,7 @@
     bx_cut_k_mach: "machine coupée, boîtier allumé",
     bx_cut_k_rel: "coupure notée par la machine (entre deux relevés)",
     bx_cut_k_prob: "redémarrage du boîtier (aucune coupure notée par la machine)",
+    bx_cut_k_long: "coupure de courant probable (boîtier et machine sans courant, non confirmée par la machine)",
     bx_cut_k_box: "redémarrage du boîtier seul (pas de coupure de la machine)",
     bx_cut_k_wait: "redémarrage du boîtier (vérification de la machine en cours)",
     bx_cut_none: "Aucune coupure notée.",
@@ -40,6 +42,7 @@
     ev_cut_rel: "De automaat noteerde een onderbreking tussen {dep} (bericht net ervoor) en {ret} (uitlezing die ze toont): hoogstens {dur}.",
     ev_cut_prob: "Het kastje is herstart (de automaat heeft geen stroomonderbreking genoteerd). Laatste teken van leven: {dep}; herstart om {ret} (hoogstens {dur}).",
     ev_POWER_BOX: "Herstart van het kastje",
+    ev_cut_long: "Het kastje en de automaat hadden geen stroom meer (waarschijnlijk een stroomonderbreking, de automaat kon het niet bevestigen). Laatste teken van leven: {dep}; terug om {ret} (hoogstens {dur}).",
     ev_cut_nodep: "Het kastje is herstart op {ret} (de automaat heeft geen stroomonderbreking genoteerd).",
     bx_cut_head: "Stroomonderbrekingen en herstarts",
     bx_cut_span: "{a} → {b} · hoogstens {d}",
@@ -48,6 +51,7 @@
     bx_cut_k_mach: "automaat uitgeschakeld, kastje aan",
     bx_cut_k_rel: "onderbreking genoteerd door de automaat (tussen twee uitlezingen)",
     bx_cut_k_prob: "kastje herstart (geen stroomonderbreking genoteerd door de automaat)",
+    bx_cut_k_long: "waarschijnlijk een stroomonderbreking (kastje en automaat zonder stroom, niet bevestigd door de automaat)",
     bx_cut_k_box: "alleen het kastje herstart (geen onderbreking van de automaat)",
     bx_cut_k_wait: "kastje herstart (automaat wordt nog gecontroleerd)",
     bx_cut_none: "Geen onderbreking genoteerd.",
@@ -63,6 +67,7 @@
     ev_cut_rel: "The machine recorded a power cut between {dep} (message received just before) and {ret} (read that shows it): {dur} at most.",
     ev_cut_prob: "The box restarted (the machine recorded no power cut). Last sign of life: {dep}; restart at {ret} ({dur} at most).",
     ev_POWER_BOX: "Box restart",
+    ev_cut_long: "The box and the machine lost power (probable power cut, the machine could not confirm it). Last sign of life: {dep}; back at {ret} ({dur} at most).",
     ev_cut_nodep: "The box restarted on {ret} (the machine recorded no power cut).",
     bx_cut_head: "Power cuts and restarts",
     bx_cut_span: "{a} → {b} · {d} at most",
@@ -71,6 +76,7 @@
     bx_cut_k_mach: "machine off, box on",
     bx_cut_k_rel: "power cut recorded by the machine (between two reads)",
     bx_cut_k_prob: "box restarted (no power cut recorded by the machine)",
+    bx_cut_k_long: "probable power cut (box and machine without power, not confirmed by the machine)",
     bx_cut_k_box: "box restarted on its own (no power cut at the machine)",
     bx_cut_k_wait: "box restarted (checking the machine)",
     bx_cut_none: "No power cut recorded.",

@@ -410,6 +410,10 @@ window.BA = window.BA || {};
   // Une alerte « Coupure de courant » par coupure (pas pour un redémarrage du boîtier SEUL), une seule fois par machine (repère m.cutId,
   // dans les données : un autre appareil ne la refait pas). Une coupure dont le relevé qui suit le redémarrage n'est pas encore arrivé
   // attend (35 min au plus : ensuite elle part comme « coupure probable »).
+  // v5.39.4 : le boîtier met 3 à 6 s à redémarrer tout seul ; hors courant 20 s ou plus = la machine (qui l'alimente) était coupée aussi.
+  // Utilisé quand la machine n'a pas pu le confirmer (journal « POW OFF » plein et à l'horloge arrêtée, relevés allégés).
+  const CUT_LONG_MS = 20000;
+  const cutLongue = c => { const dep = c.depuis ? (Date.parse(c.depuis) || 0) : 0, ret = Date.parse(c.retour) || 0; return !!dep && ret - dep >= CUT_LONG_MS; };
   function processCoupures() {
     const s0 = BA.Store.get(); if (!s0 || !coupures.length) return;
     const now = Date.now();
@@ -428,7 +432,7 @@ window.BA = window.BA || {};
         rows.forEach(c => {
           if (Number(c.id) <= (Number(m.cutId) || 0)) return;     // déjà faite (autre appareil, ou refaite après une écriture croisée)
           m.cutId = Number(c.id);
-          if (c.machine === true) BA.Reel.coupure(s, m.num, c);      // v5.39.3 : seulement si la machine a, elle aussi, noté la coupure (compteur « POW OFF ») ; un redémarrage du boîtier seul ne fait plus d'alerte
+          if (c.machine === true || (c.machine == null && cutLongue(c))) BA.Reel.coupure(s, m.num, c);   // v5.39.4 : coupure notée par la machine, OU courant absent 20 s au moins (un redémarrage du boîtier seul dure 3 à 6 s) ; sinon pas d'alerte
         });
       });
     }, false, { derived: true });
@@ -440,7 +444,7 @@ window.BA = window.BA || {};
     const w = dep ? F.cutWin(dep, ret) : null;
     const quand = w ? t("bx_cut_span", { a: w.dep, b: w.ret, d: w.dur }) : t("bx_cut_at", { b: F.dt(ret) });
     const k = c.machine === false ? "bx_cut_k_box" : c.boitier === false ? "bx_cut_k_mach" : c.precis === false ? "bx_cut_k_rel"
-      : c.machine === true ? "bx_cut_k_both" : c.verifie ? "bx_cut_k_prob" : "bx_cut_k_wait";
+      : c.machine === true ? "bx_cut_k_both" : c.machine == null && cutLongue(c) ? "bx_cut_k_long" : c.verifie ? "bx_cut_k_prob" : "bx_cut_k_wait";
     return quand + " — " + t(k);
   }
   function htmlCoupures(d) {

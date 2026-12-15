@@ -928,10 +928,11 @@ window.BA = window.BA || {};
     const ret = Number(d.ret) || 0, dep = Number(d.dep) || 0;
     if (!dep) return t("ev_cut_nodep", { ret: F.dt(ret) });
     // mêmes heures et même durée que la notification (F.cutWin)
-    return t(d.boite === false ? "ev_cut_mach" : d.precis === false ? "ev_cut_rel" : d.conf === true ? "ev_cut_both" : "ev_cut_prob", F.cutWin(dep, ret));
+    return t(d.boite === false ? "ev_cut_mach" : d.precis === false ? "ev_cut_rel" : d.conf === true ? "ev_cut_both" : cutLong(d) ? "ev_cut_long" : "ev_cut_prob", F.cutWin(dep, ret));
   }
-  // v5.39.3 : une ancienne alerte « coupure » où la machine n'a rien noté est un redémarrage du boîtier, pas une coupure de courant
-  const boxOnly = e => e.code === "POWER_CUT" && e.data && e.data.conf !== true && e.data.boite !== false && e.data.precis !== false;
+  // v5.39.4 : une ancienne alerte « coupure » où la machine n'a rien noté est un redémarrage du boîtier, pas une coupure de courant
+  const cutLong = d => Number(d.dep) > 0 && Number(d.ret) - Number(d.dep) >= 20000;      // courant absent 20 s au moins (le boîtier seul redémarre en 3 à 6 s)
+  const boxOnly = e => e.code === "POWER_CUT" && e.data && e.data.conf !== true && e.data.boite !== false && e.data.precis !== false && !cutLong(e.data);
   const evTitle = (s, e) => t(boxOnly(e) ? "ev_POWER_BOX" : "ev_" + e.code, evVars(s, e));
   function eventHtml(s, e, withActions, withTrash) {
     const cls = e.resolved ? "info fini" : e.level === "err" ? "err" : e.level === "warn" ? "warn" : "info";
