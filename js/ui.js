@@ -930,7 +930,9 @@ window.BA = window.BA || {};
     // mêmes heures et même durée que la notification (F.cutWin)
     return t(d.boite === false ? "ev_cut_mach" : d.precis === false ? "ev_cut_rel" : d.conf === true ? "ev_cut_both" : "ev_cut_prob", F.cutWin(dep, ret));
   }
-  const evTitle = (s, e) => t("ev_" + e.code, evVars(s, e));
+  // v5.39.3 : une ancienne alerte « coupure » où la machine n'a rien noté est un redémarrage du boîtier, pas une coupure de courant
+  const boxOnly = e => e.code === "POWER_CUT" && e.data && e.data.conf !== true && e.data.boite !== false && e.data.precis !== false;
+  const evTitle = (s, e) => t(boxOnly(e) ? "ev_POWER_BOX" : "ev_" + e.code, evVars(s, e));
   function eventHtml(s, e, withActions, withTrash) {
     const cls = e.resolved ? "info fini" : e.level === "err" ? "err" : e.level === "warn" ? "warn" : "info";
     const vars = evVars(s, e);
@@ -943,7 +945,7 @@ window.BA = window.BA || {};
         + (e.archived ? `<button class="btn petit secondary" data-unarchive="${e.id}">${t("btn_unarchive")}</button>` : `<button class="btn petit secondary" data-archive="${e.id}">📦 ${t("btn_archive")}</button>`)
         + (withTrash ? `<button class="btn petit secondary" data-delete="${e.id}">🗑 ${t("btn_delete")}</button>` : "");
     return `<div class="alert ${cls}">
-      <div class="ev-head"><b>${t("ev_" + e.code, vars)}</b><span class="petit">#${e.num} · ${F.dt(e.t)}</span></div>
+      <div class="ev-head"><b>${(boxOnly(e) ? t("ev_POWER_BOX", vars) : t("ev_" + e.code, vars))}</b><span class="petit">#${e.num} · ${F.dt(e.t)}</span></div>
       <div class="sous">${t("evd_" + e.code, vars)}</div>
       <div class="ev-foot">${state}<span class="tag">${t("cat_" + e.cat)}</span>${e.deleted ? `<span class="tag">🗑 ${t("ev_trash_left", { n: left })}</span>` : e.archived ? `<span class="tag">${t("ev_archived")}</span>` : ""}${actions}</div>
     </div>`;

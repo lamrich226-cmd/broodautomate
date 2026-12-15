@@ -428,7 +428,7 @@ window.BA = window.BA || {};
         rows.forEach(c => {
           if (Number(c.id) <= (Number(m.cutId) || 0)) return;     // déjà faite (autre appareil, ou refaite après une écriture croisée)
           m.cutId = Number(c.id);
-          if (c.machine !== false) BA.Reel.coupure(s, m.num, c);
+          if (c.machine === true) BA.Reel.coupure(s, m.num, c);      // v5.39.3 : seulement si la machine a, elle aussi, noté la coupure (compteur « POW OFF ») ; un redémarrage du boîtier seul ne fait plus d'alerte
         });
       });
     }, false, { derived: true });
