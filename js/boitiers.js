@@ -852,6 +852,7 @@ window.BA = window.BA || {};
     current = tour().finally(() => { current = null; });
     return current;
   }
+  let onlineSig = null;
   async function tour() {
     lastCheck = Date.now();
     try {
@@ -877,8 +878,14 @@ window.BA = window.BA || {};
       redraw();
       showDem();
       watch();
-      // v5.39.5 : l'en-tête « En ligne : n/N » est remis à jour dès que les boîtiers sont lus (il attendait l'entretien de 30 s)
-      try { if (BA.Shell && BA.Shell.refreshChrome && BA.Shell.ctx) BA.Shell.refreshChrome(); } catch (e) { /* rien */ }
+      // v5.39.5/6 : « En ligne » (en-tête, cartes et liste « À faire » du Dashboard) est remis à jour dès que les boîtiers sont lus
+      // et seulement si l'état en ligne a changé (il attendait l'entretien de 30 s). Aucune requête en plus.
+      try {
+        if (BA.Store.ready()) {
+          const sg = (BA.Store.get().machines || []).map(m => m.online ? 1 : 0).join("");
+          if (sg !== onlineSig) { onlineSig = sg; BA.Store.ping(); }
+        }
+      } catch (e) { /* rien */ }
     }
   }
 

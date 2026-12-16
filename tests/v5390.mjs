@@ -1,6 +1,6 @@
-// Essais de la v5.39.5 — COUPURES DE COURANT dans la vraie appli (Chromium, faux Supabase, données inventées
+// Essais de la v5.39.6 — COUPURES DE COURANT dans la vraie appli (Chromium, faux Supabase, données inventées
 // sur le modèle de la machine #4 du 05/12 au 10/12/2026) :
-//   1. fichiers : version 5.39.5 partout, textes v5.39 chargés (admin et opérateur), supabase/v539.sql ;
+//   1. fichiers : version 5.39.6 partout, textes v5.39 chargés (admin et opérateur), supabase/v539.sql ;
 //   2. la table ba_coupures devient des alertes « Coupure de courant » : une par coupure, avec l'heure du BOÎTIER (dernier signe
 //      de vie, retour du courant, durée au plus) ; les coupures d'avant la v5.39 et les anciennes vont dans les réglées, une récente
 //      reste active quelques heures ; pas d'alerte pour un redémarrage du boîtier SEUL ; une coupure en attente du relevé qui suit
@@ -74,8 +74,8 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
 
 (async () => {
   console.log("== 1. Fichiers");
-  ok("version 5.39.5 partout (config, sw, index, operateur)", /version: "5\.39\.5"/.test(lire("js/config.js")) && /v5\.39\.5/.test(lire("sw.js")) && !/\?v=5\.38\./.test(lire("index.html") + lire("operateur.html")));
-  ok("textes v5.39 chargés dans l'admin ET l'opérateur (après ceux de la v5.36.0)", ["index.html", "operateur.html"].every(f => { const h = lire(f); return h.includes('js/i18n-v539.js?v=5.39.5') && h.indexOf("i18n-v539.js") > h.indexOf("i18n-v5360.js"); }));
+  ok("version 5.39.6 partout (config, sw, index, operateur)", /version: "5\.39\.6"/.test(lire("js/config.js")) && /v5\.39\.6/.test(lire("sw.js")) && !/\?v=5\.38\./.test(lire("index.html") + lire("operateur.html")));
+  ok("textes v5.39 chargés dans l'admin ET l'opérateur (après ceux de la v5.36.0)", ["index.html", "operateur.html"].every(f => { const h = lire(f); return h.includes('js/i18n-v539.js?v=5.39.6') && h.indexOf("i18n-v539.js") > h.indexOf("i18n-v5360.js"); }));
   ok("supabase/v539.sql : table ba_coupures, lecture seule pour les comptes, reprise", /create table if not exists public\.ba_coupures/.test(lire("supabase/v539.sql")) && /grant select on public\.ba_coupures to authenticated/.test(lire("supabase/v539.sql")) && /insert into public\.ba_coupures/.test(lire("supabase/v539.sql")));
   ok("fonction ingest : coupures notées et notifiées", /async function suivreCoupures/.test(lire("supabase/functions/ingest/index.ts")) && /type: "coupure"/.test(lire("supabase/functions/ingest/index.ts")));
 
@@ -166,7 +166,7 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   await A.p.screenshot({ path: path.join(OUT, "technique-boitier.png"), fullPage: false });
   await A.p.locator(".bx-cuts").first().screenshot({ path: path.join(OUT, "technique-coupures.png") });
 
-  // v5.39.5 : machine « impossible à dire » (null) : 4 s = redémarrage du boîtier seul (pas d'alerte) ; 41 s = courant absent (alerte, « coupure probable »)
+  // v5.39.6 : machine « impossible à dire » (null) : 4 s = redémarrage du boîtier seul (pas d'alerte) ; 41 s = courant absent (alerte, « coupure probable »)
   fake.t.ba_coupures.push(ligne(10, { depuis: iso(Date.now() - 6 * MIN), retour: iso(Date.now() - 6 * MIN + 4000), boitier: true, machine: null, total: null, precis: true }));
   fake.t.ba_coupures.push(ligne(11, { depuis: iso(Date.now() - 5 * MIN), retour: iso(Date.now() - 5 * MIN + 41000), boitier: true, machine: null, total: null, precis: true }));
   fake.t.devices[0].last_seen = iso(Date.now() + 2000);
