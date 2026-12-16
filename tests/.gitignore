@@ -5,3 +5,4 @@ package-lock.json
 *-resultats.json
 sql/*-resultats.json
 tmp-*.mjs
+fuzz-echecs.json

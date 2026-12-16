@@ -219,9 +219,21 @@ window.BA = window.BA || {};
   const JOURNAL_DAYS = 62, JOURNAL_MAX = 200000, J_RECENT_MAX = 300, J_RECENT_KEEP = 100;
   // archBase (v5.36.3) : les archives connues (lues ou écrites) — un Remplir qui y est déjà y reste (voir splitIts)
   // partsBase (v5.38) : les parties rangées telles que la base les a (alertes : une alerte qui y est déjà y reste)
-  function split(s, archBase, partsBase) {
+  // conf (v5.39.7) : ce que la base a CONFIRMÉ (historique lu / écrit et confirmé, dernier présent confirmé). Avec conf, un jour passé
+  // va dans « hist » avec sa valeur CONFIRMÉE (jamais une modification pas encore confirmée : refaite après un conflit, elle comptait
+  // deux fois), et un jour passé modifié ici (différent de l'historique confirmé : relevé traité plus de 2 jours après, action faite
+  // hors ligne envoyée plus tard…) voyage AUSSI dans le présent — écrit d'un coup, avec contrôle de version — jusqu'à ce que
+  // l'historique écrit le contienne (au changement de jour suivant). Avant : il n'était jamais envoyé. Sans conf : comme avant.
+  function split(s, archBase, partsBase, conf) {
     const cut = M.dayKey(s.now - 2 * DAY), recent = {}, hist = {};
-    Object.keys(s.daily).forEach(k => { (k < cut ? hist : recent)[k] = s.daily[k]; });
+    const hb = conf && conf.hist && conf.hist.days ? conf.hist.days : null, mb = conf && conf.main && conf.main.daily ? conf.main.daily : null;
+    Object.keys(s.daily).forEach(k => {
+      if (k >= cut) { recent[k] = s.daily[k]; return; }
+      if (!hb) { hist[k] = s.daily[k]; return; }
+      const c = (mb && mb[k]) || hb[k];
+      if (c) hist[k] = c;
+      if (!hb[k] || stable(hb[k]) !== stable(s.daily[k])) recent[k] = s.daily[k];
+    });
     const keys = Object.keys(hist).sort();
     const jMin = s.now - JOURNAL_DAYS * DAY;
     let j = s.journal || [];
@@ -249,7 +261,9 @@ window.BA = window.BA || {};
   // v5.38 : + les parties rangées (alertes, journal par jour) ; ce qui est dans « main » gagne toujours
   function assemble(main, hist, arch, parts) {
     const o = clone(main);
-    if (hist && hist.days) o.daily = Object.assign({}, hist.days, o.daily);
+    // v5.39.7 : jours passés COPIÉS (avant : mêmes objets que « histCache » : une modification d'un vieux jour changeait aussi la copie de la
+    // base gardée par l'appareil ; relue après un conflit, elle contenait déjà la modification, refaite une 2e fois : comptée deux fois)
+    if (hist && hist.days) o.daily = Object.assign({}, clone(hist.days), o.daily);
     // journal : les jours rangés, puis « jold » (rangé là par un appareil d'avant la v5.38), puis les mouvements récents
     const ids = new Set((Array.isArray(o.journal) ? o.journal : []).map(e => e && e.i)), anciens = [];
     const ajout = e => { if (e && typeof e === "object" && !ids.has(e.i)) { ids.add(e.i); anciens.push(e); } };
@@ -544,7 +558,9 @@ window.BA = window.BA || {};
       return { main: rows.find(r => r.id === "main") || null, hist: rows.find(r => r.id === "hist") || null, arch: rows.find(r => r.id === "arch") || null };
     },
     async fetchMain() { return this.check(await this.sb().from("ba_state").select("id, version, data").eq("id", "main").maybeSingle()); },
-    async fetchHist() { const r = this.check(await this.sb().from("ba_state").select("id, version, data").eq("id", "hist").maybeSingle()); return r ? r.data : null; },
+    async fetchHist() { const r = await this.fetchHistRow(); return r ? r.data : null; },
+    // v5.39.7 : contenu ET version lus ensemble (la version sert à l'écriture avec contrôle)
+    async fetchHistRow() { const r = this.check(await this.sb().from("ba_state").select("id, version, data").eq("id", "hist").maybeSingle()); return r ? { data: r.data, version: Number(r.version) || 0 } : null; },
     // v5.36.3 : archives des Remplir — { version, data } ou null (pas encore de ligne « arch »)
     async fetchArch() { const r = this.check(await this.sb().from("ba_state").select("id, version, data").eq("id", "arch").maybeSingle()); return r ? { version: Number(r.version), data: r.data } : null; },
     // Écriture seulement si personne ne l'a changée depuis « version » (0 = pas encore de ligne : création)
@@ -625,8 +641,21 @@ window.BA = window.BA || {};
       }
       return true;
     },
-    async saveHist(hist) {
-      this.check(await this.sb().from("ba_state").upsert({ id: "hist", version: 1, data: hist, updated_at: new Date().toISOString(), updated_by: String(tag) }));
+    // v5.39.7 : écrit seulement si personne ne l'a changé depuis la version « version » (comme les archives) ; { ok, version }
+    async saveHist(version, hist) {
+      const now = new Date().toISOString();
+      if (!version) {
+        const res = await this.sb().from("ba_state").insert({ id: "hist", version: 1, data: hist, updated_at: now, updated_by: String(tag) });
+        if (res.error) {
+          if (res.error.code === "23505" || /duplicate|unique/i.test(res.error.message || "")) return { ok: false };
+          this.check(res);
+        }
+        return { ok: true, version: 1 };
+      }
+      const rows = this.check(await this.sb().from("ba_state")
+        .update({ data: hist, version: version + 1, updated_at: now, updated_by: String(tag) })
+        .eq("id", "hist").eq("version", version).select("version")) || [];
+      return rows.length === 1 ? { ok: true, version: Number(rows[0].version) } : { ok: false };
     },
     // Écriture seulement si personne n'a écrit depuis la version « version »
     async saveMain(version, main) {
@@ -655,6 +684,7 @@ window.BA = window.BA || {};
     async load() { const d = this.read(); return d && d.main ? { main: { version: d.version, data: d.main }, hist: { data: d.hist }, arch: d.arch ? { version: d.archVer || 1, data: d.arch } : null } : { main: null, hist: null, arch: null }; },
     async fetchMain() { const d = this.read(); return d && d.main ? { id: "main", version: d.version, data: d.main } : null; },
     async fetchHist() { const d = this.read(); return d ? d.hist : null; },
+    async fetchHistRow() { const d = this.read(); return d && d.hist ? { data: d.hist, version: d.histVer || 1 } : null; },
     async fetchArch() { const d = this.read(); return d && d.arch ? { version: d.archVer || 1, data: d.arch } : null; },
     async saveArch(version, arch) {
       const d = this.read() || { version: 0 };
@@ -673,7 +703,13 @@ window.BA = window.BA || {};
       return { ok: true, version: d.parts[id].version };
     },
     async create(main, hist) { const d = this.read(); if (d && d.main) return false; return lsSet(LOCAL_DB, Object.assign(d || {}, { version: 1, main, hist })); },
-    async saveHist(hist) { const d = this.read() || { version: 0 }; d.hist = hist; if (!lsSet(LOCAL_DB, d)) throw new Error("plus de place dans le navigateur"); },
+    async saveHist(version, hist) {
+      const d = this.read() || { version: 0 };
+      if ((d.hist ? d.histVer || 1 : 0) !== (version || 0)) return { ok: false };
+      d.hist = hist; d.histVer = (version || 0) + 1;
+      if (!lsSet(LOCAL_DB, d)) throw new Error("plus de place dans le navigateur");
+      return { ok: true, version: d.histVer };
+    },
     async saveMain(version, main) {
       const d = this.read();
       if (!d || d.version !== version) return { ok: false };
@@ -689,6 +725,11 @@ window.BA = window.BA || {};
   let backend = null;
   let base = { version: 0, stable: "", histSig: null, archSig: null, archVer: 0 };   // dernière version connue de la base
   let histCache = null;                                    // dernière partie « jours passés » lue / écrite
+  // v5.39.7 : histCache = l'historique CONFIRMÉ (lu dans la base, ou écrit puis confirmé par le présent), toujours une COPIE (jamais
+  // les objets de « state ») ; histVer = version de la ligne « hist » lue ou écrite (écriture avec contrôle de version) ;
+  // histForce = relire « hist » au prochain rebase (écriture refusée : quelqu'un l'a changé)
+  let histVer = 0, histForce = false;
+  function setHistCache(h) { histCache = h ? clone(h) : null; }
   let archCache = null;                                    // v5.36.3 : dernières archives des Remplir lues / écrites
   let pending = [];                                         // modifications pas encore confirmées par la base
   let pushing = false, pushAgain = false, pullAgain = false;
@@ -795,7 +836,7 @@ window.BA = window.BA || {};
   const cachedPartSig = {};                                // parties déjà copiées dans IndexedDB (signature)
   const partsBase = () => { const o = {}; Object.keys(partsDb).forEach(id => { if (partsDb[id] && partsDb[id].data) o[id] = partsDb[id].data; }); return o; };
   const partsToSave = sp => Object.keys(sp.parts).filter(id => !partsDb[id] || partsDb[id].sig !== sp.parts[id].sig);
-  const doSplit = () => split(state, archCache, partsBase());
+  const doSplit = () => split(state, archCache, partsBase(), { hist: histCache, main: baseObj });
   function opsToKeep() {
     return pending.map(op => op.desc ? { t: op.t, first: op.first, desc: op.desc } : (op.derived || op.part) ? null : { t: op.t, first: op.first, unknown: true }).filter(Boolean);
   }
@@ -852,11 +893,11 @@ window.BA = window.BA || {};
   }
   // Avant le premier envoi : l'historique de la base remis dans les données (les jours que seul cet appareil a sont gardés)
   async function reloadHist() {
-    const h = await backend.fetchHist();
+    const hr = await backend.fetchHistRow(), h = hr ? hr.data : null;
     if (h) {
       const sp = doSplit();
-      histCache = pickHist(h, null, sp.hist);
-      state = assemble(sp.main, histCache, sp.arch, sp.parts);
+      state = assemble(sp.main, pickHist(h, null, sp.hist), sp.arch, sp.parts);
+      setHistCache(h); histVer = hr.version;
       base.histSig = h.sig;
     }
     histMissing = false;
@@ -965,8 +1006,16 @@ window.BA = window.BA || {};
     if (!backend) return;
     if (pushing) { pushAgain = true; return; }
     if (!pending.length) return;
+    // v5.39.7 : une relecture de la base en cours (pull) est attendue : avant, l'envoi pouvait démarrer pendant qu'elle relisait, et
+    // les deux relectures (« rebase ») mélangeaient l'état (ex. version de « hist » de l'une avec le contenu de l'autre)
+    if (pullP) {
+      try { await pullP; } catch (e) { /* elle gère ses erreurs */ }
+      if (pushing) { pushAgain = true; return; }
+      if (!pending.length) return;
+    }
     pushing = true;
     setSync("sending");
+    let histAttente = null;                                // v5.39.7 : « hist » écrit, pas encore confirmé par le présent
     try {
       for (let guard = 0; guard < 12 && pending.length; guard++) {
         if (histMissing) await reloadHist();
@@ -988,7 +1037,19 @@ window.BA = window.BA || {};
           partsDb[id] = { data: clone(sp.parts[id]), ver: rp.version, sig: sp.parts[id].sig };
         }
         if (refus) { await reloadPart(refus); continue; }
-        if (sp.hist.sig !== base.histSig) { await backend.saveHist(sp.hist); histCache = sp.hist; base.histSig = sp.hist.sig; }
+        // v5.39.7 : « hist » (les jours passés). Avant : écrit sans contrôle, avant le présent ; un appareil resté endormi pendant un
+        // changement de jour renvoyait sa vieille copie (correction faite ailleurs défaite, ventes du soir d'un jour remplacées).
+        // Maintenant : (1) si la base a changé depuis notre dernière lecture, on la relit d'abord (nos modifications sont refaites
+        // dessus) — une petite requête, seulement quand « hist » change (≈ une fois par jour et par appareil) ; (2) écrit avec contrôle
+        // de version (refusé si un autre appareil l'a changé entre-temps : relu, puis on recommence) ; (3) il ne contient que des
+        // valeurs confirmées (voir split) ; (4) il devient « l'historique confirmé » de cet appareil quand le présent qui le cite est écrit.
+        if (sp.hist.sig !== base.histSig) {
+          const vBase = await backend.version();
+          if (vBase > base.version) { histAttente = null; await rebase(vBase); continue; }
+          const rh = await backend.saveHist(histVer, sp.hist);
+          if (!rh.ok) { histForce = true; histAttente = null; await rebase(); continue; }
+          histVer = rh.version; histAttente = sp.hist; base.histSig = sp.hist.sig;
+        }
         // v5.36.3 : les archives AVANT le présent (le présent ne perd un Remplir qu'une fois celui-ci rangé), avec contrôle de version
         if (archToSave(sp)) {
           const ra = await backend.saveArch(base.archVer || 0, sp.arch);
@@ -997,6 +1058,7 @@ window.BA = window.BA || {};
         }
         const r = await backend.saveMain(base.version, sp.main);
         if (r.ok) {
+          if (histAttente) { setHistCache(histAttente); histAttente = null; }        // v5.39.7 : l'historique écrit est maintenant confirmé
           const avant = { v: base.version, obj: baseObj }, nouv = JSON.parse(st);
           base = { version: r.version, stable: st, histSig: sp.hist.sig, archSig: base.archSig, archVer: base.archVer };
           ecrireDiff(avant, r.version, nouv, st);         // v5.38 : ce qui a changé, pour les autres appareils
@@ -1005,6 +1067,7 @@ window.BA = window.BA || {};
           sent();
           orphan = null;
         } else {
+          histAttente = null;
           await rebase();          // un autre appareil a écrit : nos modifications sont refaites sur sa version
         }
       }
@@ -1072,8 +1135,12 @@ window.BA = window.BA || {};
     if (!row) throw new Error("données introuvables");
     const contenu = await lireParts(row.data);
     let hist = histCache;
-    if (!hist || hist.sig !== row.data.h) hist = pickHist(await backend.fetchHist(), row.data.h, histCache);
-    histCache = hist;
+    if (histForce || !hist || hist.sig !== row.data.h) {
+      const hr = await backend.fetchHistRow();
+      hist = pickHist(hr ? hr.data : null, row.data.h, histCache);
+      histVer = hr ? hr.version : 0; histForce = false;
+    }
+    setHistCache(hist);
     // v5.36.3 : archives des Remplir relues seulement si ce présent en attend d'autres que celles qu'on a
     let arch = archCache;
     const want = row.data.ha, have = archCache ? archCache.sig : ARCH_VIDE;
@@ -1164,7 +1231,7 @@ window.BA = window.BA || {};
           const b = CLOUD ? await IDB.get("base") : null;
           if (b && b.obj && Number(b.version) === Number(cache.version || 0) && empreinte(stable(b.obj)) === b.h) baseObj = b.obj;
         } catch (e2) { /* sans elle : « main » sera relu en entier */ }
-        histCache = cache.hist || null;
+        setHistCache(cache.hist || null);
         archCache = cache.arch || null;
         base = { version: cache.version || 0, stable: stable(cache.main), histSig: !cache.dirty && cache.hist ? cache.hist.sig : null,
           // ce que la BASE a (pas ce que cet appareil calcule) : sinon un Remplir que cet appareil trouve vieux, encore dans le
@@ -1195,7 +1262,7 @@ window.BA = window.BA || {};
         }
         const created = await backend.create(sp.main, sp.hist);
         if (created) {
-          state = s; histCache = sp.hist;
+          state = s; setHistCache(sp.hist); histVer = 1;
           const st1 = stable(sp.main);
           base = { version: 1, stable: st1, histSig: sp.hist.sig, archSig: null, archVer: 0 };
           setBaseObj(1, JSON.parse(st1), st1);
@@ -1205,7 +1272,8 @@ window.BA = window.BA || {};
         }
       }
       if (!state) {
-        histCache = pickHist(remote.hist ? remote.hist.data : null, remote.main.data.h, cacheOk ? cache.hist : null);
+        setHistCache(pickHist(remote.hist ? remote.hist.data : null, remote.main.data.h, cacheOk ? cache.hist : null));
+        histVer = remote.hist ? Number(remote.hist.version) || 0 : 0;
         archCache = pickArch(remote.arch ? remote.arch.data : null, remote.main.data.ha, cacheOk ? cache.arch : null);     // v5.36.3
         // v5.38 : parties rangées : la copie de cet appareil si elle est celle de la base (même signature), sinon relues
         if (cacheOk && cache.parts && cache.partsData && !cache.partsMissing) {

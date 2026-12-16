@@ -230,7 +230,7 @@ async function scenarioPrincipal() {
   ok("Dashboard : 2 machines, hors ligne (pas encore de câble)", dash.includes("Gare du Midi") && dash.includes("Antwerpen Centraal") && /Hors ligne/.test(dash));
   ok("en-tête : badge « Sauvegardé » (données dans Supabase)", (await a.innerText("#sync-status")).includes("Sauvegardé"));
   ok("en-tête : plus de mention TEST ni simulateur", !(await a.innerText("#app-header")).match(/TEST|Simulat/i));
-  ok("pied de page : version 5.39.6, sans boutons du simulateur", (await a.innerText("#app-footer")).includes("5.39.6") && !(await a.$("#btn-reset")) && !(await a.$("#sim-toggle")));
+  ok("pied de page : version 5.39.7, sans boutons du simulateur", (await a.innerText("#app-footer")).includes("5.39.7") && !(await a.$("#btn-reset")) && !(await a.$("#sim-toggle")));
   await shot(a, "02-admin-dashboard");
   // v5.11 : thème nuit / clair (design de la version test 4.8.6) : sans choix, celui de l'ordinateur
   const sys = await a.evaluate(() => matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"), autre = sys === "light" ? "dark" : "light";
@@ -789,8 +789,10 @@ async function scenario489() {
   await shot(a, "58-restaurer-apercu", false);
   await a.click("#rs-ok"); await sleep(300); await synced(a);
   ok("restauré : la journée modifiée revient à sa valeur (dans l'appli)", (await st(a, k => BA.Store.get().daily[k][1].s, k3)) === s3, s3);
+  // v5.39.7 : un vieux jour modifié voyage dans le présent jusqu'au changement de jour suivant : la base se lit comme l'appli la lit
+  // (le présent gagne sur l'historique)
   const histK = (fake.ba("hist").data.days || {})[k3], mainK = (fake.ba("main").data.daily || {})[k3];
-  ok("restauré aussi dans Supabase", ((histK || mainK || {})[1] || {}).s === s3, (histK || mainK));
+  ok("restauré aussi dans Supabase", ((mainK || histK || {})[1] || {}).s === s3, { present: mainK, historique: histK });
   const bk2 = await st(a, () => JSON.parse(localStorage.getItem(BA_CONFIG.storageKey + "-backups")).list.map(b => b.kind));
   ok("« Avant restauration » gardé (on peut annuler)", bk2.includes("pre"), bk2);
   ok("le stock n'a pas bougé pendant la restauration", (await qtyOf(a, 1, 11)) === 8);
