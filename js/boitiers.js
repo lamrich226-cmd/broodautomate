@@ -877,6 +877,8 @@ window.BA = window.BA || {};
       redraw();
       showDem();
       watch();
+      // v5.39.5 : l'en-tête « En ligne : n/N » est remis à jour dès que les boîtiers sont lus (il attendait l'entretien de 30 s)
+      try { if (BA.Shell && BA.Shell.refreshChrome && BA.Shell.ctx) BA.Shell.refreshChrome(); } catch (e) { /* rien */ }
     }
   }
 
