@@ -1,5 +1,6 @@
 // ============================================================
 // BROODAUTOMATE — Liaison RS232 EVA-DTS « Enhanced DDCMP » pour le boîtier 4G
+// v2.0 : code de secours présenté uniquement dans la même session (sûr contre une commande 61 simultanée).
 // Copie fidèle, en C++, du moteur de serial.js (Broodautomate v3.2 / v5) :
 // mêmes trames, mêmes délais, mêmes réponses, même liste de sécurité.
 //
@@ -622,10 +623,23 @@ class MoteurDdcmp {
         ddcmp::Way w = ddcmp::lireWay(c);
         if (!w.valide) return;
         if (!w.acceptee) {
+          refusCode_ = w.motif == 1;
+          // v2.0 : 0000 refusé (codes différents) → on présente le code de secours TOUT DE SUITE, dans la MÊME
+          // session. C'est sûr contre une commande 61 simultanée : si 61 venait d'avoir lieu, le 0000 de CETTE
+          // session aurait déjà été accepté ; on ne présente donc jamais 02 01 00 00 à une machine remise à zéro.
+          if (refusCode_ && !dem_.secours) {
+            HeureLocale h{};
+            if (ec_.heure(h)) {
+              log_("✖ 0000 refusé (codes de sécurité) : essai immédiat du code de secours (même session).", 'w');
+              dem_.secours = true;
+              suiteApresAck_ = false;  // v2.0 : envoi IMMÉDIAT du secours (fenêtre quasi nulle pour une commande 61 simultanée)
+              donnees_(ddcmp::whoAreYou(h, r_.utilisateur, 0x0B, true), "Who Are You (code de secours 02 01 00 00)", S_WAY);
+              return;
+            }
+          }
           log_("✖ La machine refuse le Who Are You (codes de sécurité différents de 0000 ?).", 'e');
           { char m[40]; snprintf(m, sizeof m, " [88 E0 00 %02X]", w.motif);
             erreurLecture_ = std::string(dem_.secours ? "La machine refuse l'accès (codes de sécurité), code de secours refusé aussi" : "La machine refuse l'accès (codes de sécurité)") + m + "."; }
-          refusCode_ = w.motif == 1;
           envoyerFinish_();
           return;
         }
@@ -732,19 +746,11 @@ class MoteurDdcmp {
     Mode role = mode_;
     size_t nb = textes_.size();
     std::string erreur = erreurLecture_;
-    // v1.9 : refus « codes différents » avec 0000 → un seul 2e essai, avec le code de secours. Chaque lecture recommence par 0000 :
-    // après une commande 61 (code remis à zéro), le code de secours n'est donc jamais présenté.
-    bool essaiSecours = role == MAITRE && nb == 0 && refusCode_ && dem_.active && dem_.enCours && !dem_.secours;
+    // v2.0 : le code de secours n'est tenté QUE dans la même session (voir P_WAY). Ici, on note seulement s'il a servi.
     if (role == MAITRE && nb > 0) secoursReussi_ = dem_.secours;
     log_(role == MAITRE ? "Session terminée." : "Session de la machine terminée.", 'o');
     reinit_();
     ec_.etat("En écoute");
-    if (essaiSecours) {
-      log_("La machine a refusé 0000 : 2e essai avec le code de secours.", 'w');
-      dem_.secours = true; dem_.enCours = false;
-      reouvrir_.actif = true; reouvrir_.echeance = io_.ms() + 1500;
-      return;
-    }
     suiteDemande_(nb > 0, false, nb > 0 ? std::string() : (erreur.empty() ? std::string("Aucune donnée reçue.") : erreur));
   }
   void abandon_(const std::string& raison) {
