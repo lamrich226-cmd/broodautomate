@@ -37,7 +37,7 @@
 #include <Preferences.h>
 #include "maj.h"                    // v1.8 : mise à jour du boîtier à distance (OTA)
 
-#define FW_VERSION "1.9.0"
+#define FW_VERSION "2.0.0"
 
 // v1.3 : si ton config.h date d'avant la v1.3 (il n'a pas cette ligne), la valeur par défaut est prise : tu peux garder ton config.h tel quel
 #ifndef SURVEILLE_VENTES_SEC
