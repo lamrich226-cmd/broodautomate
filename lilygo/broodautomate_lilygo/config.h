@@ -17,9 +17,18 @@
 // Une clé différente par boîtier. Ne la donne à personne.
 #define DEVICE_KEY  "COLLE_ICI_LA_CLE_DU_BOITIER"
 
-// ---------- 3. Carte SIM ----------
+// ============================================================
+//  AU MOMENT DE PRÉPARER UN BOÎTIER, DEUX CHOIX À FAIRE :
+//    CHOIX A — la carte SIM  : Digi / Proximus / Mobile Vikings… OU 1NCE   → section 3 ci-dessous
+//    CHOIX B — la machine     : FAS Power Lift (DDCMP)  OU  FAS 480 (DEX)   → section 5 bis (PROTOCOLE)
+//  Rien d'autre à changer : la clé du boîtier (section 2) est déjà remplie si Broodautomate a donné le programme complet.
+// ============================================================
+
+// ---------- 3. CHOIX A : Carte SIM ----------
 #define APN      "internet.proximus.be"   // Mobile Vikings (réseau Proximus). Autres : Digi Portugal "internet", 1NCE "iot.1nce.net". Si ça ne marche pas, le boîtier essaie aussi web.be et mworld.be
 #define SIM_PIN  ""                       // vide si la carte SIM n'a pas de code PIN (conseillé)
+//   • Carte 1NCE  → mettre ECOUTE_UDP et ENVOI_UDP à 1 (économise la data 4G ; « Lire maintenant » instantané)
+//   • Carte Digi, Proximus, Mobile Vikings…  → laisser ECOUTE_UDP et ENVOI_UDP à 0
 #define ECOUTE_UDP 0                      // v1.5 : 1 = carte 1NCE : le boîtier écoute le port UDP 3000 (« lire » envoyé par le
                                           //        Device Controller de 1NCE = lecture tout de suite) ; 0 = comme avant (Digi…)
 #define ENVOI_UDP  0                      // v1.6 : 1 = (avec ECOUTE_UDP 1) relevés et signaux de vie envoyés par UDP via 1NCE (~15 fois moins
@@ -40,7 +49,12 @@
 #define HEARTBEAT_MIN    30       // « je suis vivant » au moins toutes les N minutes, même sans changement
 #define DEMANDE_EVERY_SEC 120     // bouton « Lire maintenant » de Broodautomate : le boîtier regarde toutes les N secondes
                                   // s'il y a une demande (120 = réponse en 2 à 3 min) ; 0 = bouton désactivé
-#define PROTOCOLE        0        // v1.4 : 0 = le boîtier reconnaît tout seul la machine (Power Lift ou FAS 480) — conseillé ; 1 = force Power Lift ; 2 = force FAS 480
+// ---------- CHOIX B : la machine branchée sur CE boîtier ----------
+//   1 = FAS Power Lift (EVA-DTS DDCMP)  ← distributeurs de pain (Melrose et les 48). CONSEILLÉ.
+//   2 = FAS 480 (DEX-UCS)               ← seulement la machine du garage.
+//   0 = reconnaissance automatique       ← À ÉVITER sur une Power Lift : pour chercher une 480, le boîtier
+//                                          envoie un signal que la Power Lift n'attend pas (v1.8).
+#define PROTOCOLE        1        // v1.8 : 1 = Power Lift (défaut) ; 2 = FAS 480 (garage) ; 0 = auto (déconseillé)
 #define DEX_LECTURE_SEC  300      // v1.4 FAS 480 : la machine ne prévient pas quand elle vend : le boîtier la lit toutes les N secondes sur le câble RS232 (gratuit)
 #define DEX_RECAP_MIN    120      // v1.4 FAS 480 : relevé de contrôle envoyé en 4G au moins toutes les N minutes même sans changement (sinon : seulement vente ou erreur nouvelle)
 #define LIRE_APRES_ENVOI_MACHINE 1  // 1 = quand la machine envoie elle-même (télémétrie = 1 : vente, porte…),

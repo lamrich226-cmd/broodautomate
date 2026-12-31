@@ -31,5 +31,9 @@ class Preferences {
     fputs(v, f); fclose(f); g_nvsEcritures++;
     return strlen(v);
   }
+  uint32_t getUInt(const char* k, uint32_t d = 0) { String s = getString(k, ""); return s.length() ? (uint32_t)strtoul(s.c_str(), nullptr, 10) : d; }
+  size_t putUInt(const char* k, uint32_t v) { return putString(k, std::to_string(v).c_str()); }
+  bool getBool(const char* k, bool d = false) { return getUInt(k, d ? 1 : 0) != 0; }
+  size_t putBool(const char* k, bool v) { return putUInt(k, v ? 1 : 0); }
   bool remove(const char* k) { if (!ouvert || lectureSeule) return false; g_nvsEcritures++; return ::remove(chemin(k).c_str()) == 0; }
 };

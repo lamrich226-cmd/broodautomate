@@ -8,12 +8,17 @@
   "use strict";
   const BA = window.BA = window.BA || {};
   const DOSSIER = "broodautomate_lilygo";
-  const FICHIERS = ["broodautomate_lilygo.ino", "config.h", "boitier.cpp", "modem.h", "envoi.h", "filtre.h", "horloge.h", "ddcmp_moteur.h", "dex_moteur.h"];
+  const FICHIERS = ["broodautomate_lilygo.ino", "config.h", "boitier.cpp", "modem.h", "envoi.h", "filtre.h", "horloge.h", "ddcmp_moteur.h", "dex_moteur.h", "maj.h"];
   // Cartes SIM proposées. apn = adresse internet de l'opérateur ; udp = le boîtier écoute un port (Device Controller de 1NCE)
   // v5.29 : 1NCE en premier (choix par défaut dans « Ajouter un boîtier ») ; Digi reste possible
   const SIMS = {
     "1nce": { nom: "1NCE", apn: "iot.1nce.net", udp: true },
     digi: { nom: "Digi", apn: "internet", udp: false }
+  };
+  // v5.40 : un programme par type de machine (jamais de recherche automatique : elle gêne la Power Lift)
+  const MACHINES = {
+    powerlift: { nom: "FAS Power Lift", proto: 1, texte: "FAS Power Lift (EVA-DTS DDCMP)" },
+    fas480: { nom: "FAS 480", proto: 2, texte: "FAS 480 (DEX)" }
   };
   const pad = n => String(n).padStart(2, "0");
   function slug(n) {
@@ -24,12 +29,15 @@
   function configPour(txt, o) {
     const sim = SIMS[o.sim];
     if (!sim) throw new Error("carte SIM inconnue : " + o.sim);
+    const mac = MACHINES[o.machine || "powerlift"];
+    if (!mac) throw new Error("type de machine inconnu : " + o.machine);
     if (!/^[0-9a-f]{32}$/.test(o.key || "")) throw new Error("clé du boîtier invalide");
     const nom = String(o.name || "").replace(/[\r\n]+/g, " ").slice(0, 40);
     const d = o.date || new Date();
     const regles = [
       ["MODE", /^#define MODE[ \t]+\d+[^\n]*$/m, "#define MODE  0"],
       ["DEVICE_KEY", /^#define DEVICE_KEY[ \t]+"[^"\n]*"[^\n]*$/m, `#define DEVICE_KEY  "${o.key}"`],
+      ["PROTOCOLE", /^#define PROTOCOLE[ \t]+\d[^\n]*$/m, `#define PROTOCOLE        ${mac.proto}        // programme pour ${mac.texte} (choisi dans Broodautomate)`],
       ["APN", /^#define APN[ \t]+"[^"\n]*"[^\n]*$/m, `#define APN      "${sim.apn}"   // carte SIM ${sim.nom} (choisie dans Broodautomate). Si ça ne marche pas, le boîtier essaie aussi web.be et mworld.be`],
       ["ECOUTE_UDP", /^#define ECOUTE_UDP[ \t]+\d[^\n]*\n(?:[ \t]+\/\/[^\n]*\n)?/m, `#define ECOUTE_UDP ${sim.udp ? 1 : 0}                      // ${sim.udp
         ? "carte 1NCE : le boîtier écoute le port UDP 3000 (« lire » envoyé par le Device Controller de 1NCE = lecture tout de suite)"
@@ -45,7 +53,7 @@
       t = t.replace(re, () => v);
     }
     const entete = `// ==== Programme préparé par Broodautomate le ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} pour le boîtier « ${nom} » ====\n` +
-      `// Carte SIM : ${sim.nom} · MODE 0 (normal : lit la machine et envoie) · clé secrète de CE boîtier déjà écrite plus bas.\n` +
+      `// Machine : ${mac.nom} · Carte SIM : ${sim.nom} · MODE 0 (normal : lit la machine et envoie) · clé secrète de CE boîtier déjà écrite plus bas.\n` +
       `// Rien à modifier : ouvre broodautomate_lilygo.ino dans Arduino IDE, choisis « ESP32 Dev Module », puis Téléverser.\n` +
       `// Ne donne ce fichier à personne : il contient la clé secrète du boîtier.\n`;
     return entete + t;
@@ -62,7 +70,7 @@
     }
     return out;
   }
-  // Le .zip de CE boîtier : dossier « broodautomate_lilygo » (le nom attendu par Arduino IDE) avec les 9 fichiers
+  // Le .zip de CE boîtier : dossier « broodautomate_lilygo » (le nom attendu par Arduino IDE) avec les 10 fichiers
   async function zipPour(o) {
     const f = await fichiers();
     const cfg = configPour(new TextDecoder().decode(f["config.h"]), o);
@@ -70,7 +78,7 @@
     for (const n of FICHIERS) files.push({ name: DOSSIER + "/" + n, data: n === "config.h" ? new TextEncoder().encode(cfg) : f[n] });
     return BA.Zip.make(files, o.date);
   }
-  function nomFichier(o) { return "broodautomate_lilygo_" + slug(o.name) + "_" + o.sim + ".zip"; }
+  function nomFichier(o) { return "broodautomate_" + (MACHINES[o.machine] ? o.machine : "powerlift") + "_" + slug(o.name) + "_" + o.sim + ".zip"; }
   async function telecharger(o) {
     const z = await zipPour(o);
     const nom = nomFichier(o);
@@ -81,5 +89,5 @@
     setTimeout(() => URL.revokeObjectURL(url), 15000);
     return nom;
   }
-  BA.Programme = { SIMS, FICHIERS, DOSSIER, configPour, zipPour, telecharger, nomFichier, slug };
+  BA.Programme = { SIMS, MACHINES, FICHIERS, DOSSIER, configPour, zipPour, telecharger, nomFichier, slug };
 })();

@@ -92,6 +92,14 @@ inline bool lireBool(const std::string& r, const char* cle, bool& v) {
   if (r.compare(p, 5, "false") == 0) { v = false; return true; }
   return false;
 }
+// {"u":"https://…"} → lit une valeur texte JSON. Ne gère pas les échappements \" (inutile pour une URL, un MD5, une version).
+inline bool lireTexte(const std::string& r, const char* cle, std::string& v, size_t max = 256) {
+  size_t p = apresCle(r, cle);
+  if (p == std::string::npos || p >= r.size() || r[p] != '"') return false;
+  p++; v.clear();
+  while (p < r.size() && r[p] != '"' && v.size() < max) { v += r[p]; p++; }
+  return p < r.size() && r[p] == '"';
+}
 inline bool reponseOk(const std::string& r) { bool v = false; return lireBool(r, "ok", v) && v; }
 
 }  // namespace envoi

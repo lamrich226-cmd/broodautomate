@@ -7,6 +7,7 @@
 
   Object.assign(D.fr, {
     bx_sim: "Carte SIM",
+    bx_type: "Type de machine", bx_type_powerlift: "distributeur de pain", bx_type_fas480: "l’autre modèle, lu en DEX",
     bx_sim_digi: "ancienne carte : envois en HTTPS (plus de data)",
     bx_sim_1nce: "tout passe en UDP : « Lire maintenant » instantané, très peu de data (conseillé)",
     bx_key_ok: "C'est fait",
@@ -20,6 +21,7 @@
     });
   Object.assign(D.nl, {
     bx_sim: "Simkaart",
+    bx_type: "Type automaat", bx_type_powerlift: "broodautomaat", bx_type_fas480: "het andere model, gelezen via DEX",
     bx_sim_digi: "oude kaart: verzenden via HTTPS (meer data)",
     bx_sim_1nce: "alles via UDP: « Nu lezen » meteen, heel weinig data (aangeraden)",
     bx_key_ok: "Klaar",
@@ -33,6 +35,7 @@
     });
   Object.assign(D.en, {
     bx_sim: "SIM card",
+    bx_type: "Machine type", bx_type_powerlift: "bread vending machine", bx_type_fas480: "the other model, read through DEX",
     bx_sim_digi: "old card: sends over HTTPS (more data)",
     bx_sim_1nce: "everything over UDP: instant « Read now », very little data (recommended)",
     bx_key_ok: "Done",

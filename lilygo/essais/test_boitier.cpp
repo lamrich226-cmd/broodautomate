@@ -35,13 +35,16 @@ struct Machine : MoteurDdcmp::Io {
   int read() override { if (q.empty()) return -1; int b = q.front(); q.pop_front(); return b; }
   uint32_t ms() override { return t; }
   void wait(uint32_t m) override { t += m ? m : 1; }
+  // Comme la vraie FAS : sans ACK, le même message est répété 500 ms après (5 envois au plus)
+  uint32_t dernierEnvoi = 0; int repets = 0;
+  void vivre() { if (attendAck && q.empty() && t - dernierEnvoi > 800 && repets < 4) { int r = repets + 1; mTx--; msg(dernierCorps); repets = r; } }
 
   void ctrl(uint8_t type, uint8_t b4, uint8_t b5) {
     V f = {5, type, 0x40, b4, b5, 1}; uint16_t c = crc(f, 0, 6); f.push_back(c & 255); f.push_back(c >> 8);
     for (auto b : f) q.push_back(b);
   }
   void msg(const V& body, bool abime = false) {
-    uint16_t n = body.size(); mTx++;
+    uint16_t n = body.size(); mTx++; dernierEnvoi = t; repets = 0;
     V f = {0x81, (uint8_t)(n & 255), (uint8_t)(0x40 | (n >> 8)), lastPcXx, mTx, 1};
     uint16_t c = crc(f, 0, 6); f.push_back(c & 255); f.push_back(c >> 8);
     for (auto b : body) f.push_back(b);
@@ -111,7 +114,7 @@ struct Ecoute : MoteurDdcmp::Ecouteur {
   bool heure(HeureLocale& h) override { h = {30, 10, 26, 4, 19, 0}; return true; }
 };
 
-static void tourner(Machine& m, MoteurDdcmp& mo, uint32_t ms) { uint32_t fin = m.t + ms; while (m.t < fin) { mo.poll(); m.t++; } }
+static void tourner(Machine& m, MoteurDdcmp& mo, uint32_t ms) { uint32_t fin = m.t + ms; while (m.t < fin) { mo.poll(); m.vivre(); m.t++; } }
 
 int main(int argc, char** argv) {
   ifstream f(argv[1], ios::binary); stringstream ss; ss << f.rdbuf(); string releve = ss.str();
@@ -154,7 +157,7 @@ int main(int argc, char** argv) {
   printf("Cas 4 : un bloc abîmé (CRC faux) puis renvoyé\n");
   { Machine m; m.mode = 3; m.rapport = rel; Ecoute e; MoteurDdcmp mo(m, e);
     mo.lire(2); tourner(m, mo, 10000);
-    VERIF(m.nacks >= 1, "NACK envoyé pour le message abîmé");
+    VERIF(m.nacks == 0, "v1.9 : aucun NACK (la machine répète toute seule)");
     VERIF(e.rapports.size() == 1 && e.rapports[0] == rel, "texte final exact après le renvoi");
     VERIF(e.ok, "lecture terminée"); }
 
@@ -171,12 +174,13 @@ int main(int argc, char** argv) {
     VERIF(!mo.occupe(), "session terminée");
     VERIF(m.interdites == 0, "aucune trame hors liste"); }
 
-  printf("Cas 6 : la machine envoie ses données sans FINISH\n");
+  printf("Cas 6 : la machine envoie ses données sans FINISH (v1.8 : le boîtier ne le remplace pas)\n");
   { Machine m; m.mode = 5; m.rapport = rel; Ecoute e; MoteurDdcmp mo(m, e);
     m.ouvrirSession(); tourner(m, mo, 8000);
     VERIF(e.rapports.size() == 1 && e.rapports[0] == rel, "données reçues");
-    VERIF(m.finishBoitier, "le boîtier termine la session (FINISH) après 2 s");
-    VERIF(!mo.occupe(), "session terminée"); }
+    VERIF(!m.finishBoitier, "le boîtier n'émet PAS de FINISH à la place de la machine (norme : il est esclave)");
+    VERIF(!mo.occupe(), "session fermée du côté du boîtier après l'attente");
+    VERIF(m.interdites == 0, "aucune trame hors liste de sécurité"); }
 
   printf("Cas 7 : lecture demandée pendant une session de la machine\n");
   { Machine m; m.mode = 4; m.rapport = rel; Ecoute e; MoteurDdcmp mo(m, e);

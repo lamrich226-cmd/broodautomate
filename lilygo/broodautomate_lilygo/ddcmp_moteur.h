@@ -9,7 +9,7 @@
 //     « envoyer un événement ») : elle envoie START, Who Are You, Write Data,
 //     ses blocs, puis FINISH. Le boîtier répond STACK, 88 E0 01, 88 E3 01 et ACK.
 //
-// SÉCURITÉ : le boîtier n'envoie QUE START, STACK, ACK, NACK, Who Are You (codes
+// SÉCURITÉ : le boîtier n'envoie QUE START, STACK, ACK, Who Are You (codes
 // de sécurité 00 00 00 00), Read Data (listes 1 ou 2), FINISH, et les réponses
 // 88 E0 01 / 88 E3 01 / refus 88 Ex 00. Toute autre trame est bloquée avant
 // l'envoi (autorise()). Aucune commande d'écriture ni d'effacement.
@@ -70,10 +70,11 @@ inline uint8_t bcd(int n) { return (uint8_t)((((n / 10) % 10) << 4) | (n % 10));
 
 // Who Are You : 77 E0 00 S2 S1 P2 P1 JJ MM AA HH MM SS U2 U1 A
 // Codes de sécurité et de passe TOUJOURS à 0 (un code non nul serait enregistré comme nouveau mot de passe).
-inline Octets whoAreYou(const HeureLocale& h, const char* utilisateur = "BA", uint8_t type = 0x0B) {
+inline Octets whoAreYou(const HeureLocale& h, const char* utilisateur = "BA", uint8_t type = 0x0B, bool secours = false) {
   char u0 = (utilisateur && utilisateur[0]) ? utilisateur[0] : ' ';
   char u1 = (utilisateur && utilisateur[0] && utilisateur[1]) ? utilisateur[1] : ' ';
-  return Octets{0x77, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  // v1.9 : code de secours = le faux code que la FAS enregistre toute seule. Uniquement après un refus (voir autorise()).
+  return Octets{0x77, 0xE0, 0x00, (uint8_t)(secours ? 0x02 : 0x00), (uint8_t)(secours ? 0x01 : 0x00), 0x00, 0x00,
                 bcd(h.jour), bcd(h.mois), bcd(h.annee2 % 100), bcd(h.heure), bcd(h.minute), bcd(h.seconde),
                 (uint8_t)(u0 & 0x7F), (uint8_t)(u1 & 0x7F), (uint8_t)(type == 0x0C ? 0x0C : 0x0B)};
 }
@@ -95,11 +96,12 @@ inline Octets reponseWrite() { return Octets{0x88, 0xE3, 0x01}; }
 inline Octets refus(uint8_t commande) { return commande == 0xE5 ? Octets{0x88, 0xE5, 0x00, 0x00} : Octets{0x88, commande, 0x00}; }
 
 // ---------- Liste blanche : la seule protection contre une mauvaise commande ----------
-inline bool autorise(const uint8_t* o, size_t len) {
+// secoursPermis : vrai seulement juste après un refus « codes différents » de la machine (jamais sur une machine à zéro).
+inline bool autorise(const uint8_t* o, size_t len, bool secoursPermis = false) {
   if (!o || len < 8) return false;
   if (o[0] == ENQ) {
     if (len != 8 || (o[2] & 0x80)) return false;                  // select toujours à 0
-    return o[1] == ACK || o[1] == NACK || o[1] == START || o[1] == STACK;
+    return o[1] == ACK || o[1] == START || o[1] == STACK;           // v1.9 : NACK interdit
   }
   if (o[0] != SOH) return false;
   size_t n = o[1] | ((o[2] & 0x3F) << 8);
@@ -107,7 +109,10 @@ inline bool autorise(const uint8_t* o, size_t len) {
   const uint8_t* c = o + 8;
   auto zero = [&](size_t d, size_t f) { for (size_t k = d; k < f; k++) if (k >= n || c[k] != 0) return false; return true; };
   if (n >= 2 && c[0] == 0x77) {
-    if (c[1] == 0xE0) return n == 16 && zero(2, 7);                // Who Are You, codes à 0
+    if (c[1] == 0xE0) {                                            // Who Are You, codes à 0 (ou code de secours après refus)
+      if (n != 16) return false;
+      return zero(2, 7) || (secoursPermis && c[2] == 0 && c[3] == 0x02 && c[4] == 0x01 && c[5] == 0 && c[6] == 0);
+    }
     if (c[1] == 0xE2) return n == 9 && c[2] == 0 && (c[3] == 1 || c[3] == 2) && c[4] == 1 && zero(5, 9);
     if (c[1] == 0xFF) return n == 2;                               // Finish
     return false;                                                  // écriture / effacement : interdit
@@ -132,12 +137,12 @@ inline std::string hex(const uint8_t* o, size_t n, size_t max = 64) {
 }
 
 // ---------- Réponses de la machine ----------
-struct Way { bool valide = false, acceptee = false; std::string serie; uint8_t version = 0, fabricant = 0, lecturesEnPlus = 0; unsigned tampon = 256; };
+struct Way { bool valide = false, acceptee = false; uint8_t motif = 0; std::string serie; uint8_t version = 0, fabricant = 0, lecturesEnPlus = 0; unsigned tampon = 256; };
 inline Way lireWay(const Octets& c) {
   Way w;
   if (c.size() < 3 || c[0] != 0x88 || c[1] != 0xE0) return w;
   w.valide = true;
-  if (c[2] != 0x01) return w;
+  if (c[2] != 0x01) { w.motif = c.size() > 3 ? c[3] : 0; return w; }
   w.acceptee = true;
   if (c.size() >= 15) {
     std::string s;
@@ -221,7 +226,7 @@ inline Extraction extraire(const Octets& t) {
       i += 8; continue;
     }
     size_t n = e[1] | ((e[2] & 0x3F) << 8);
-    if (n == 0) { fin(); ErreurTrame er; er.type = 1; r.erreurs.push_back(er); i += 8; continue; }
+    if (n == 0) { fin(); ErreurTrame er; er.type = 1; er.xx = e[4]; r.erreurs.push_back(er); i += 8; continue; }
     if (i + 8 + n + 2 > t.size()) break;                           // données pas encore complètes
     fin();
     const uint8_t* corps = t.data() + i + 8;
@@ -265,6 +270,11 @@ struct ReglagesDdcmp {
   uint32_t retournementMs = 40;       // norme : 40 ms entre réception et émission
   uint32_t interCaractereMs = 200;    // norme : 65 ms (+ marge) ; trame coupée = abandonnée
   uint32_t attenteFinishMs = 2000;    // machine maître : attente de son FINISH avant d'envoyer le nôtre
+  uint32_t silenceStartMs = 1000;     // v1.9 : ligne silencieuse depuis 1 s avant chaque START (la machine finit de parler)
+  uint32_t silenceMaxMs = 20000;      // v1.9 : ligne jamais silencieuse pendant 20 s : lecture abandonnée
+  uint32_t pauseApresAckMs = 700;     // v1.9 : la FAS répète son message 500 ms après si notre ACK s'est perdu. On attend plus
+                                      //        longtemps AVANT d'envoyer la suite : sinon la suite écrase le Who Are You dans sa
+                                      //        mémoire et elle enregistre un faux code d'accès (02 01 00 00).
   int      cederMax = 2;              // nombre de fois où le boîtier laisse la main avant d'abandonner une lecture
   const char* identifiantPc = "00000001";
   const char* utilisateur = "BA";
@@ -308,6 +318,7 @@ class MoteurDdcmp {
 
   bool occupe() const { return mode_ != AUCUN; }
   bool lectureEnAttente() const { return dem_.active; }
+  bool secoursUtilise() const { return secoursReussi_; }   // v1.9 : la dernière lecture réussie a eu besoin du code de secours
 
   // Lecture à la demande (liste 2 = contrôle, rien n'est remis à zéro). Faux si une lecture est déjà demandée.
   bool lire(int liste = 2) {
@@ -335,11 +346,12 @@ class MoteurDdcmp {
   enum Mode { AUCUN, MAITRE, ESCLAVE };
   enum Phase { P_AUCUNE, P_START, P_WAY, P_READ, P_BLOCS, P_FIN, P_SESSION };
   enum Suite { S_AUCUNE, S_WAY, S_READ, S_FINISH };
-  enum { T_START, T_ACK, T_LIEN, T_FINISH, T_N };
+  enum { T_START, T_ACK, T_LIEN, T_FINISH, T_PAUSE, T_N };
   struct Minuterie { bool actif = false; uint32_t echeance = 0; };
   struct Attente { bool actif = false; uint8_t xx = 0; ddcmp::Octets corps; int essais = 0; std::string texte; Suite suite = S_AUCUNE; };
   struct Transfert { bool actif = false; uint8_t liste = 0; uint32_t longueur = 0xFFFF, recu = 0; std::string texte; int dernierBloc = -1; bool termine = false; };
-  struct Demande { bool active = false; int liste = 2; bool enCours = false; int cede = 0; };
+  struct Demande { bool active = false; int liste = 2; bool enCours = false; int cede = 0; bool secours = false; };
+  struct Differe { bool actif = false; ddcmp::Octets corps; std::string texte; Suite suite = S_AUCUNE; };
 
   Io& io_; Ecouteur& ec_; Reglages r_;
   ddcmp::Octets tampon_;
@@ -351,7 +363,8 @@ class MoteurDdcmp {
   // état de la session (_reinit)
   Mode mode_ = AUCUN; Phase phase_ = P_AUCUNE; uint8_t saddSession_ = 1;
   uint8_t txProchain_ = 1, rx_ = 0;
-  Attente attente_; bool nackEnvoye_ = false;
+  Attente attente_; Differe differe_; bool suiteApresAck_ = false;
+  bool refusCode_ = false; uint32_t debutSilence_ = 0; bool attendSilence_ = false; bool secoursReussi_ = false;
   Transfert transfert_; int essaisStart_ = 0; std::string serieMachine_;
   int lecturesRestantes_ = 0, listeEnCours_ = 2;
   std::vector<std::string> textes_; std::string erreurLecture_;
@@ -360,9 +373,9 @@ class MoteurDdcmp {
   void log_(const std::string& t, char n) { ec_.journal(t, n); }
   static std::string num_(unsigned v) { char b[12]; snprintf(b, sizeof b, "%u", v); return b; }
   void reinit_() {
-    effacer_(T_START); effacer_(T_ACK); effacer_(T_LIEN); effacer_(T_FINISH);
+    effacer_(T_START); effacer_(T_ACK); effacer_(T_LIEN); effacer_(T_FINISH); effacer_(T_PAUSE);
     mode_ = AUCUN; phase_ = P_AUCUNE; saddSession_ = r_.sadd;
-    txProchain_ = 1; rx_ = 0; attente_ = Attente(); nackEnvoye_ = false;
+    txProchain_ = 1; rx_ = 0; attente_ = Attente(); differe_ = Differe(); suiteApresAck_ = false; refusCode_ = false;
     transfert_ = Transfert(); essaisStart_ = 0; serieMachine_.clear();
     lecturesRestantes_ = 0; listeEnCours_ = 2; textes_.clear(); erreurLecture_.clear();
   }
@@ -375,13 +388,19 @@ class MoteurDdcmp {
     now = io_.ms();
     if (echu_(min_[T_ACK], now))    { effacer_(T_ACK);    delaiAck_(); }
     now = io_.ms();
+    if (echu_(min_[T_PAUSE], now))  { effacer_(T_PAUSE);  finPause_(); }
+    now = io_.ms();
     if (echu_(min_[T_LIEN], now))   { effacer_(T_LIEN);   abandon_("Plus rien reçu de la machine depuis " + num_(lienSecondes_) + " s."); }
     now = io_.ms();
     if (echu_(min_[T_FINISH], now)) {
       effacer_(T_FINISH);
       if (mode_ == ESCLAVE && phase_ == P_SESSION && !attente_.actif) {
-        log_("La machine n'envoie pas FINISH : le boîtier termine la session.", 'i');
-        envoyerFinish_();
+        // v1.8 : NORME — c'est la machine (maître en télémétrie) qui termine la session par FINISH.
+        // Le boîtier est esclave : il ne doit PAS émettre de FINISH à la place de la machine.
+        // Les données ont déjà été remontées (ec_.rapport). Si la machine n'envoie pas son FINISH,
+        // le boîtier ferme la session de SON côté, sans rien émettre de contraire à la norme.
+        log_("La machine n'a pas envoyé FINISH : le boîtier ferme la session de son côté (données déjà reçues).", 'i');
+        finSession_();
       }
     }
     now = io_.ms();
@@ -390,7 +409,7 @@ class MoteurDdcmp {
 
   // ---------- Émission ----------
   bool ecrire_(const ddcmp::Octets& o) {
-    if (!ddcmp::autorise(o.data(), o.size())) {
+    if (!ddcmp::autorise(o.data(), o.size(), mode_ == MAITRE && phase_ == P_WAY && dem_.secours)) {
       log_("⛔ Trame bloquée par la liste de sécurité (non envoyée) : " + ddcmp::hex(o.data(), o.size()), 'e');
       return false;
     }
@@ -407,7 +426,26 @@ class MoteurDdcmp {
     return ecrire_(o);
   }
   // Envoie un message de données ; la suite est faite à l'accusé ou après le dernier essai
+  // v1.9 : juste après un ACK (boîtier maître), le message attend que la ligne soit silencieuse depuis pauseApresAckMs.
+  // Si la machine répète le sien (ACK perdu), l'ACK est renvoyé et l'attente recommence : jamais deux messages collés.
   void donnees_(const ddcmp::Octets& corps, const std::string& texte, Suite suite) {
+    if (mode_ == MAITRE && suiteApresAck_ && r_.pauseApresAckMs) {
+      differe_.actif = true; differe_.corps = corps; differe_.texte = texte; differe_.suite = suite;
+      armer_(T_PAUSE, r_.pauseApresAckMs);
+      return;
+    }
+    emettre_(corps, texte, suite);
+  }
+  void finPause_() {
+    if (!differe_.actif || mode_ != MAITRE) return;
+    uint32_t calme = io_.ms() - dernierRx_;
+    if (calme < r_.pauseApresAckMs) { armer_(T_PAUSE, r_.pauseApresAckMs - calme); return; }
+    tampon_.clear();
+    Differe d = differe_; differe_ = Differe(); suiteApresAck_ = false;
+    rearmerLien_();
+    emettre_(d.corps, d.texte, d.suite);
+  }
+  void emettre_(const ddcmp::Octets& corps, const std::string& texte, Suite suite) {
     uint8_t xx = txProchain_;
     ddcmp::Octets o = ddcmp::message(corps, rx_, xx, saddSession_);
     attente_.actif = true; attente_.xx = xx; attente_.corps = corps; attente_.essais = 1; attente_.texte = texte; attente_.suite = suite;
@@ -448,7 +486,10 @@ class MoteurDdcmp {
       case S_READ:   if (!ok && mode_ == MAITRE) abandon_("Pas de réponse à la demande de lecture."); break;
       case S_FINISH:
         if (ok) { log_("← ACK du FINISH.", 'r'); finSession_(); }
-        else if (mode_ != AUCUN) abandon_("Pas d'accusé pour le FINISH.");
+        // v1.8 : si on connaît déjà la vraie raison de l'échec (refus d'accès, refus de lecture…),
+        // on la garde au lieu de la masquer par « Pas d'accusé pour le FINISH ».
+        // v1.9 : idem si toutes les données sont déjà reçues (contrôlées par CRC) : la lecture est réussie, seul l'au revoir s'est perdu.
+        else if (mode_ != AUCUN) { if (!erreurLecture_.empty() || (mode_ == MAITRE && !textes_.empty())) finSession_(); else abandon_("Pas d'accusé pour le FINISH."); }
         break;
       default: break;
     }
@@ -484,12 +525,16 @@ class MoteurDdcmp {
       return;
     }
     if (mode_ == AUCUN) return;
-    uint8_t code = e.type == 2 ? 2 : 17;
-    log_(e.type == 2 ? "⚠ Message n°" + num_(e.xx) + " abîmé (CRC des données faux)." : std::string("⚠ En-tête de message incorrect."), 'w');
-    if (!nackEnvoye_) {
-      nackEnvoye_ = true;
-      controle_(ddcmp::nack(rx_, code, saddSession_), "NACK n°" + num_(rx_) + " (code " + num_(code) + ")");
+    // v1.9 : après un ACK perdu, la FAS envoie parfois un bloc VIDE (défaut de son programme). Il est accusé : elle passe alors au
+    // vrai bloc. Avant, elle le répétait 5 fois et la lecture était perdue.
+    if (e.type == 1 && mode_ == MAITRE && phase_ == P_BLOCS && (e.xx == (uint8_t)(rx_ + 1) || e.xx == rx_)) {
+      rx_ = e.xx; rearmerLien_();
+      log_("← n°" + num_(e.xx) + " bloc vide de la machine : accusé, on attend la suite.", 'w');
+      controle_(ddcmp::ack(rx_, saddSession_), "ACK n°" + num_(rx_));
+      return;
     }
+    log_(e.type == 2 ? "⚠ Message n°" + num_(e.xx) + " abîmé (CRC des données faux)." : std::string("⚠ En-tête de message incorrect."), 'w');
+    // v1.9 : plus de NACK : reçu au mauvais moment, il rend la FAS sourde. Sans ACK, elle répète toute seule après 500 ms.
   }
   void trame_(const ddcmp::Trame& t) {
     ec_.brut(false, t.octets.data(), t.octets.size());
@@ -505,7 +550,8 @@ class MoteurDdcmp {
         rearmerLien_();
         HeureLocale h{};
         if (!ec_.heure(h)) { abandon_("Heure inconnue : lecture annulée."); return; }
-        donnees_(ddcmp::whoAreYou(h, r_.utilisateur), "Who Are You (codes de sécurité 0000)", S_WAY);
+        suiteApresAck_ = false;
+        donnees_(ddcmp::whoAreYou(h, r_.utilisateur, 0x0B, dem_.secours), dem_.secours ? "Who Are You (code de secours 02 01 00 00)" : "Who Are You (codes de sécurité 0000)", S_WAY);
       }
       return;
     }
@@ -550,17 +596,15 @@ class MoteurDdcmp {
     uint8_t attendu = (uint8_t)(rx_ + 1);
     if (t.xx == attendu) {
       rx_ = t.xx;
-      nackEnvoye_ = false;
       log_("← n°" + num_(t.xx) + " " + ddcmp::nomMessage(t.corps), 'r');
       controle_(ddcmp::ack(rx_, saddSession_), "ACK n°" + num_(rx_));
+      suiteApresAck_ = true;
       message_(t.corps, t.select);
     } else if (t.xx == rx_) {
       log_("← n°" + num_(t.xx) + " reçu une 2e fois (notre ACK s'est perdu) : ACK renvoyé, message ignoré.", 'w');
       controle_(ddcmp::ack(rx_, saddSession_), "ACK n°" + num_(rx_));
-    } else if (!nackEnvoye_) {
-      nackEnvoye_ = true;
-      log_("⚠ Message n°" + num_(t.xx) + " hors séquence (attendu n°" + num_(attendu) + ").", 'w');
-      controle_(ddcmp::nack(rx_, 0, saddSession_), "NACK n°" + num_(rx_));
+    } else {
+      log_("⚠ Message n°" + num_(t.xx) + " hors séquence (attendu n°" + num_(attendu) + ") : ignoré.", 'w');
     }
   }
 
@@ -579,7 +623,9 @@ class MoteurDdcmp {
         if (!w.valide) return;
         if (!w.acceptee) {
           log_("✖ La machine refuse le Who Are You (codes de sécurité différents de 0000 ?).", 'e');
-          erreurLecture_ = "La machine refuse l'accès (codes de sécurité).";
+          { char m[40]; snprintf(m, sizeof m, " [88 E0 00 %02X]", w.motif);
+            erreurLecture_ = std::string(dem_.secours ? "La machine refuse l'accès (codes de sécurité), code de secours refusé aussi" : "La machine refuse l'accès (codes de sécurité)") + m + "."; }
+          refusCode_ = w.motif == 1;
           envoyerFinish_();
           return;
         }
@@ -664,7 +710,8 @@ class MoteurDdcmp {
     } else if (mode_ == ESCLAVE) {
       phase_ = P_SESSION;
       rearmerLien_();
-      // La machine (maître) doit envoyer FINISH ; sinon le boîtier le fait (comportement vu sur la machine)
+      // v1.8 : la machine (maître) doit envoyer FINISH. On l'attend ; si elle ne le fait pas,
+      // la minuterie T_FINISH ferme la session de notre côté SANS émettre de FINISH (voir minuteries_).
       armer_(T_FINISH, r_.attenteFinishMs);
     }
   }
@@ -685,9 +732,19 @@ class MoteurDdcmp {
     Mode role = mode_;
     size_t nb = textes_.size();
     std::string erreur = erreurLecture_;
+    // v1.9 : refus « codes différents » avec 0000 → un seul 2e essai, avec le code de secours. Chaque lecture recommence par 0000 :
+    // après une commande 61 (code remis à zéro), le code de secours n'est donc jamais présenté.
+    bool essaiSecours = role == MAITRE && nb == 0 && refusCode_ && dem_.active && dem_.enCours && !dem_.secours;
+    if (role == MAITRE && nb > 0) secoursReussi_ = dem_.secours;
     log_(role == MAITRE ? "Session terminée." : "Session de la machine terminée.", 'o');
     reinit_();
     ec_.etat("En écoute");
+    if (essaiSecours) {
+      log_("La machine a refusé 0000 : 2e essai avec le code de secours.", 'w');
+      dem_.secours = true; dem_.enCours = false;
+      reouvrir_.actif = true; reouvrir_.echeance = io_.ms() + 1500;
+      return;
+    }
     suiteDemande_(nb > 0, false, nb > 0 ? std::string() : (erreur.empty() ? std::string("Aucune donnée reçue.") : erreur));
   }
   void abandon_(const std::string& raison) {
@@ -733,6 +790,18 @@ class MoteurDdcmp {
       abandon_("La machine ne répond pas (" + num_(r_.startMax) + " START sans réponse). La machine est peut-être dans son menu de réglage (elle ne répond plus pendant qu'on y change un prix) : ressors du menu et attends un peu. Sinon vérifier le module MAX3232 et ses fils, la vitesse et la commande 90 (EVA-DTS DDCMP, sortie RS232, adresse 1).");
       return;
     }
+    // v1.9 : on n'envoie START que sur une ligne silencieuse
+    if (aRecu_) {
+      uint32_t calme = io_.ms() - dernierRx_;
+      if (calme < r_.silenceStartMs) {
+        if (!attendSilence_) { attendSilence_ = true; debutSilence_ = io_.ms(); }
+        if (io_.ms() - debutSilence_ > r_.silenceMaxMs) { attendSilence_ = false; abandon_("La ligne n'est jamais silencieuse : lecture reportée."); return; }
+        armer_(T_START, r_.silenceStartMs - calme);
+        return;
+      }
+      tampon_.clear();
+    }
+    attendSilence_ = false;
     essaisStart_++;
     txProchain_ = 1;
     rx_ = 0;

@@ -212,6 +212,68 @@ class Modem {
     return code;
   }
 
+  // ---------- v1.8 : téléchargement HTTPS (GET) pour la mise à jour du boîtier (OTA) ----------
+  // Télécharge `url` et remet le fichier PAR MORCEAUX à ecrire() (jamais tout en RAM). Renvoie true seulement si
+  // la TOTALITÉ du fichier (longueur annoncée par le serveur) a été remise. ⚠️ La lecture des octets bruts se fait
+  // SANS passer par attendreTexte (qui les mettrait dans une chaîne de caractères et les abîmerait).
+  // NOTE MATÉRIEL : le format exact de « +HTTPREAD: » dépend du logiciel du modem A7670 ; à confirmer sur un vrai
+  // boîtier (Moniteur série). Une erreur de découpe est SANS DANGER : l'empreinte MD5 ne collera pas et la mise à
+  // jour sera simplement refusée (l'ancien programme reste en place).
+  bool telecharger(const char* url, long tailleAttendue, bool (*ecrire)(const uint8_t*, size_t), long* luTotal = nullptr) {
+    if (luTotal) *luTotal = 0;
+    at("AT+HTTPTERM", "OK", 2000);
+    if (!at("AT+HTTPINIT", "OK", 15000)) { derniereErreur = "HTTPINIT : " + nettoie(rep_); return false; }
+    at("AT+CSSLCFG=\"sslversion\",0,4", "OK", 2000);
+    at("AT+CSSLCFG=\"authmode\",0,0", "OK", 2000);
+    at("AT+CSSLCFG=\"enableSNI\",0,1", "OK", 2000);
+    at("AT+HTTPPARA=\"SSLCFG\",0", "OK", 2000);
+    if (!at(String("AT+HTTPPARA=\"URL\",\"") + url + "\"", "OK", 5000)) { derniereErreur = "URL refusée"; terminer(); return false; }
+    if (!at("AT+HTTPACTION=0", "OK", 5000)) { derniereErreur = "HTTPACTION : " + nettoie(rep_); terminer(); return false; }   // 0 = GET
+    if (!attendreTexte("+HTTPACTION:", 180000, true)) { derniereErreur = "pas de réponse au téléchargement"; terminer(); return false; }
+    int p = rep_.indexOf("+HTTPACTION:");
+    int v1 = rep_.indexOf(',', p), v2 = v1 >= 0 ? rep_.indexOf(',', v1 + 1) : -1;
+    int code = v1 > 0 ? rep_.substring(v1 + 1).toInt() : -1;
+    long total = v2 > 0 ? rep_.substring(v2 + 1).toInt() : 0;
+    if (code != 200) { derniereErreur = "réponse " + String(code) + " au téléchargement"; terminer(); return false; }
+    if (total <= 0) { derniereErreur = "taille nulle"; terminer(); return false; }
+    if (tailleAttendue > 0 && total != tailleAttendue) { derniereErreur = "taille différente (" + String(total) + " au lieu de " + String(tailleAttendue) + ")"; terminer(); return false; }
+    const size_t MORCEAU = 1024;
+    uint8_t buf[MORCEAU];
+    long lu = 0;
+    while (lu < total) {
+      long veut = total - lu < (long)MORCEAU ? total - lu : (long)MORCEAU;
+      while (s_.available()) s_.read();                                   // vider ce qui traîne avant la commande
+      s_.print(String("AT+HTTPREAD=") + String(lu) + "," + String(veut) + "\r\n");
+      // 1) lire l'ENTÊTE caractère par caractère, et s'ARRÊTER au saut de ligne qui précède le binaire
+      String entete; uint32_t t0 = millis(); long n = -1;
+      while (millis() - t0 < 20000) {
+        if (s_.available()) {
+          char c = (char)s_.read(); entete += c;
+          if (c == '\n' && entete.indexOf("+HTTPREAD:") >= 0) {
+            int d = entete.indexOf("+HTTPREAD:") + 10;                    // chiffres après « +HTTPREAD: » (ou après la virgule de « DATA, »)
+            int vir = entete.indexOf(',', d); if (vir >= 0) d = vir + 1;
+            n = entete.substring(d).toInt();
+            break;
+          }
+          if (entete.indexOf("ERROR") >= 0) { derniereErreur = "HTTPREAD : " + nettoie(entete); terminer(); return false; }
+        } else { if (idle) idle(); delay(1); }
+      }
+      if (n <= 0) { derniereErreur = "morceau illisible"; terminer(); return false; }
+      // 2) lire EXACTEMENT n octets bruts et les remettre à ecrire()
+      long recu = 0; t0 = millis();
+      while (recu < n) {
+        size_t veutLire = (size_t)(n - recu < (long)MORCEAU ? n - recu : (long)MORCEAU);
+        int got = s_.readBytes(buf, veutLire);
+        if (got > 0) { if (!ecrire(buf, (size_t)got)) { derniereErreur = "écriture du programme refusée"; terminer(); return false; } recu += got; t0 = millis(); }
+        else { if (idle) idle(); if (millis() - t0 > 20000) { derniereErreur = "coupure pendant le téléchargement"; terminer(); return false; } }
+      }
+      lu += n; if (luTotal) *luTotal = lu;
+      attendreTexte("OK", 5000);                                          // avaler le OK de fin de ce morceau
+    }
+    terminer();
+    return lu == total;
+  }
+
   // ---------- v1.5 : UDP (carte 1NCE : le boîtier écoute un port) ----------
   // Le modem ouvre un port UDP local et l'écoute : le Device Controller de 1NCE peut alors lui envoyer un petit
   // message (ex. « lire ») sans que le boîtier ait rien demandé. Un message qui arrive pendant une autre commande

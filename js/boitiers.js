@@ -1194,6 +1194,11 @@ window.BA = window.BA || {};
       title: "🔑 " + t("bx_key_title", { n: name }),
       html: `${P ? `<div class="bx-prog">
           <p class="bx-prog-titre"><b>⬇️ ${E(t("bx_prog_title"))}</b></p>
+          <p class="petit"><b>${E(t("bx_type"))}</b></p>
+          <div class="bx-sim-choix" role="radiogroup" aria-label="${E(t("bx_type"))}">${Object.keys(P.MACHINES).map((k, i) => `<label class="bx-sim-opt">
+            <input type="radio" name="bx-type-dlg" value="${E(k)}" ${i === 0 ? "checked" : ""}>
+            <span><b>${E(P.MACHINES[k].nom)}</b> <span class="petit">${E(t("bx_type_" + k))}</span></span></label>`).join("")}</div>
+          <p class="petit"><b>${E(t("bx_sim"))}</b></p>
           <div class="bx-sim-choix" role="radiogroup" aria-label="${E(t("bx_sim"))}">${Object.keys(P.SIMS).map(k => `<label class="bx-sim-opt">
             <input type="radio" name="bx-sim-dlg" value="${E(k)}" ${k === choix ? "checked" : ""}>
             <span><b>📶 ${E(P.SIMS[k].nom)}</b> <span class="petit">${E(t("bx_sim_" + k.replace(/[^a-z0-9]/g, "")))}</span></span></label>`).join("")}</div>
@@ -1210,10 +1215,12 @@ window.BA = window.BA || {};
     if (dl && P) dl.onclick = async () => {
       const r = document.querySelector('input[name="bx-sim-dlg"]:checked');
       const s = r && P.SIMS[r.value] ? r.value : choix;
+      const rt = document.querySelector('input[name="bx-type-dlg"]:checked');
+      const machine = rt && P.MACHINES[rt.value] ? rt.value : "powerlift";
       const avant = dl.textContent;
       dl.disabled = true; dl.textContent = "⏳ " + t("bx_prog_wait");
       try {
-        const f = await P.telecharger({ name, key, sim: s });
+        const f = await P.telecharger({ name, key, sim: s, machine });
         dl.textContent = "✅ " + t("bx_prog_done");
         const n = document.getElementById("bx-prog-note");
         if (n) n.textContent = t("bx_prog_done_note", { f, s: P.SIMS[s].nom });

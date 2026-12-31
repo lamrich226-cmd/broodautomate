@@ -79,6 +79,7 @@ class HardwareSerial {
   size_t write(const uint8_t* b, size_t n) { if (port) port->recu(b, n); else { for (size_t i = 0; i < n; i++) { if (debutLigne) { printf_("[%02u:%02u] ", (unsigned)(g_millis / 60000), (unsigned)(g_millis / 1000 % 60)); debutLigne = false; } fputc(b[i], stdout); if (b[i] == '\n') debutLigne = true; } } return n; }
   bool debutLigne = true; static void printf_(const char* f, unsigned m, unsigned s) { ::printf(f, m, s); }
   size_t write(uint8_t c) { return write(&c, 1); }
+  size_t readBytes(uint8_t* b, size_t n) { size_t k = 0; while (k < n && available()) b[k++] = (uint8_t)read(); return k; }
   void flush() {}
   size_t print(const char* t) { return write((const uint8_t*)t, strlen(t)); }
   size_t print(const String& t) { return print(t.c_str()); }
@@ -89,5 +90,5 @@ class HardwareSerial {
   int printf(const char* f, ...) { char b[1024]; va_list a; va_start(a, f); int n = vsnprintf(b, sizeof b, f, a); va_end(a); print(b); return n; }
 };
 extern HardwareSerial Serial;
-struct EspClass { void restart(); };
+struct EspClass { void restart(); uint32_t getFreeHeap() { return 180000; } uint32_t getMinFreeHeap() { return 150000; } uint32_t getMaxAllocHeap() { return 100000; } };
 extern EspClass ESP;

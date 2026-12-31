@@ -38,7 +38,7 @@ let ko = 0;
 const ok = (n, c, x) => { console.log((c ? "  OK     " : "  ÉCHEC  ") + n + (c || x === undefined ? "" : "  → " + JSON.stringify(x).slice(0, 600))); if (!c) ko++; };
 const sha = b => crypto.createHash("sha256").update(b).digest("hex");
 const LILY = path.join(ROOT, "lilygo", "broodautomate_lilygo");
-const FICHIERS = ["broodautomate_lilygo.ino", "config.h", "boitier.cpp", "modem.h", "envoi.h", "filtre.h", "horloge.h", "ddcmp_moteur.h", "dex_moteur.h"];
+const FICHIERS = ["broodautomate_lilygo.ino", "config.h", "boitier.cpp", "modem.h", "envoi.h", "filtre.h", "horloge.h", "ddcmp_moteur.h", "dex_moteur.h", "maj.h"];
 
 // Ouvre un .zip avec Python (module zipfile) : noms, contrôle d'intégrité, empreinte de chaque fichier, texte de config.h
 function lireZip(fichier) {
@@ -86,7 +86,7 @@ const etat = {
   ok("page opérateur : pas de fabrication de programme (zip.js, programme.js absents)", !/zip\.js|programme\.js/.test(opx));
   const cfgDepot = fs.readFileSync(path.join(LILY, "config.h"), "utf8");
   ok("dépôt : config.h sans vraie clé (COLLE_ICI…), MODE 1 par défaut, ECOUTE_UDP 0", /#define DEVICE_KEY\s+"COLLE_ICI_LA_CLE_DU_BOITIER"/.test(cfgDepot) && /^#define MODE\s+1\b/m.test(cfgDepot) && /^#define ECOUTE_UDP 0\b/m.test(cfgDepot) && !/"[0-9a-f]{32}"/.test(cfgDepot));
-  ok("dépôt : programme du boîtier v1.5.x, v1.6.x ou v1.7.x", /#define FW_VERSION "1\.[5-7](\.\d+)?"/.test(fs.readFileSync(path.join(LILY, "boitier.cpp"), "utf8")));
+  ok("dépôt : programme du boîtier v1.5.x, v1.6.x ou v1.7.x", /#define FW_VERSION "1\.[5-9](\.\d+)?"/.test(fs.readFileSync(path.join(LILY, "boitier.cpp"), "utf8")));
   const gen = lireZip(path.join(ROOT, "lilygo", "broodautomate_lilygo.zip"));
   ok("dépôt : broodautomate_lilygo.zip = exactement les fichiers du dossier (v1.5.x)", gen.test === null && FICHIERS.every(f => gen.sha["broodautomate_lilygo/" + f] === sha(fs.readFileSync(path.join(LILY, f)))) && Object.keys(gen.sha).length === FICHIERS.length, Object.keys(gen.sha));
 
@@ -134,7 +134,7 @@ const etat = {
     const autres = FICHIERS.filter(f => f !== "config.h").every(f => r.sha["broodautomate_lilygo/" + f] === sha(fs.readFileSync(path.join(LILY, f))));
     const une = re => (c.match(re) || []).length === 1;
     return {
-      valide: r.test === null && r.names[0] === "broodautomate_lilygo/" && r.names.length === 10 && FICHIERS.every(f => r.names.includes("broodautomate_lilygo/" + f)),
+      valide: r.test === null && r.names[0] === "broodautomate_lilygo/" && r.names.length === 11 && FICHIERS.every(f => r.names.includes("broodautomate_lilygo/" + f)),
       autres,
       mode0: une(/^#define MODE\s+0\s*$/mg) && !/^#define MODE\s+[12]/m.test(c),
       cle: une(new RegExp(`^#define DEVICE_KEY\\s+"${attendu.key}"\\s*$`, "m")) && !/COLLE_ICI/.test(c) && (c.match(/^#define DEVICE_KEY/mg) || []).length === 1,
@@ -172,7 +172,7 @@ const etat = {
 
   console.log("\n== 2. Programme 1NCE téléchargé : .zip complet, config.h rempli");
   const z1 = await telecharger(a, "exemple-programme-1nce-cle-inventee.zip");
-  ok("nom du fichier : broodautomate_lilygo_boitier-essai-1nce_1nce.zip", z1.nom === "broodautomate_lilygo_boitier-essai-1nce_1nce.zip", z1.nom);
+  ok("nom du fichier : broodautomate_lilygo_boitier-essai-1nce_1nce.zip", z1.nom === "broodautomate_powerlift_boitier-essai-1nce_1nce.zip", z1.nom);
   const v1 = verifierZip(z1, { key, apn: "iot.1nce.net", udp: 1, nom: "Boîtier essai 1NCE", sim: "1NCE" });
   ok("zip valide : dossier broodautomate_lilygo + les 9 fichiers (nom attendu par Arduino IDE)", v1.valide);
   ok("les 8 autres fichiers sont identiques à ceux du dépôt (même programme pour tous)", v1.autres);
@@ -188,12 +188,12 @@ const etat = {
   console.log("\n== 3. Même boîtier, carte Digi : rien d'autre ne change");
   await a.check("input[name=bx-sim-dlg][value=digi]");
   const z2 = await telecharger(a);
-  ok("nom du fichier : …_digi.zip", z2.nom === "broodautomate_lilygo_boitier-essai-1nce_digi.zip", z2.nom);
+  ok("nom du fichier : …_digi.zip", z2.nom === "broodautomate_powerlift_boitier-essai-1nce_digi.zip", z2.nom);
   const v2 = verifierZip(z2, { key, apn: "internet", udp: 0, nom: "Boîtier essai 1NCE", sim: "Digi" });
   ok("Digi : zip valide, 8 fichiers identiques, MODE 0, même clé, APN « internet », ECOUTE_UDP 0", v2.valide && v2.autres && v2.mode0 && v2.cle && v2.apn && v2.udp && v2.entete && v2.reste, v2.config.slice(0, 900));
   ok("Digi : se compile aussi", compile(z2.f) === "ok");
   const diff = v1.config.split("\n").filter((l, i) => l !== v2.config.split("\n")[i]);
-  ok("entre Digi et 1NCE, seules 4 lignes changent : la carte (en-tête), l'APN, ECOUTE_UDP et ENVOI_UDP (v5.28)", diff.length === 4 && /^\/\/ Carte SIM : 1NCE/.test(diff[0]) && /^#define APN\s+"iot\.1nce\.net"/.test(diff[1]) && /^#define ECOUTE_UDP 1/.test(diff[2]) && /^#define ENVOI_UDP\s+1/.test(diff[3]), diff);
+  ok("entre Digi et 1NCE, seules 4 lignes changent : la carte (en-tête), l'APN, ECOUTE_UDP et ENVOI_UDP (v5.28)", diff.length === 4 && /^\/\/ Machine : FAS Power Lift · Carte SIM : 1NCE/.test(diff[0]) && /^#define APN\s+"iot\.1nce\.net"/.test(diff[1]) && /^#define ECOUTE_UDP 1/.test(diff[2]) && /^#define ENVOI_UDP\s+1/.test(diff[3]), diff);
   await a.click("#dlg-ok"); await sleep(600);
 
   console.log("\n== 4. 🔑 Nouvelle clé : la carte du boîtier est proposée d'office");
@@ -254,8 +254,8 @@ const etat = {
     const b = document.getElementById("bx-prog-dl");
     return { opts: [...document.querySelectorAll(".bx-sim-opt")].map(r), dl: r(b), deborde: b.scrollWidth > b.clientWidth + 1, over: document.documentElement.scrollWidth > window.innerWidth + 1 };
   });
-  ok("téléphone : 2 choix de carte et le bouton dans l'écran (390 px), hauts de 44 px ou plus, sans défilement de côté",
-    geo.opts.length === 2 && geo.opts.every(o => o.l >= 0 && o.r <= 390 && o.h >= 44) && geo.dl.l >= 0 && geo.dl.r <= 390 && geo.dl.h >= 44 && !geo.deborde && !geo.over, geo);
+  ok("téléphone : 2 types de machine, 2 cartes et le bouton dans l'écran (390 px), hauts de 44 px ou plus, sans défilement de côté",
+    geo.opts.length === 4 && geo.opts.every(o => o.l >= 0 && o.r <= 390 && o.h >= 44) && geo.dl.l >= 0 && geo.dl.r <= 390 && geo.dl.h >= 44 && !geo.deborde && !geo.over, geo);
   await sleep(500);
   await t.screenshot({ path: path.join(OUT, "v521-04-fenetre-programme-telephone.png") });
   const z4 = await telecharger(t);

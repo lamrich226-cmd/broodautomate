@@ -1,5 +1,5 @@
 // ============================================================
-// BROODAUTOMATE — Boîtier 4G LILYGO T-A7670E (programme principal, v1.7.0)
+// BROODAUTOMATE — Boîtier 4G LILYGO T-A7670E (programme principal, v1.9.0)
 // Lit la machine FAS en RS232 (lecture seule, comme le câble de Broodautomate) et envoie
 // les relevés à Supabase par la 4G (carte 1NCE : en UDP, voir v1.6 ; autres cartes : HTTPS).
 //   • v1.7.0 : relevés ALLÉGÉS : après le premier relevé complet, le boîtier n'envoie que ce qui a changé (ventes toujours
@@ -35,8 +35,9 @@
 #include "dex_moteur.h"
 #include "modem.h"
 #include <Preferences.h>
+#include "maj.h"                    // v1.8 : mise à jour du boîtier à distance (OTA)
 
-#define FW_VERSION "1.7.0"
+#define FW_VERSION "1.9.0"
 
 // v1.3 : si ton config.h date d'avant la v1.3 (il n'a pas cette ligne), la valeur par défaut est prise : tu peux garder ton config.h tel quel
 #ifndef SURVEILLE_VENTES_SEC
@@ -144,6 +145,8 @@ static uint32_t demandeId = 0;            // demande reçue, lecture pas encore 
 static uint32_t lectureDem = 0;           // demande à laquelle répond la lecture en cours
 static bool demandeBrutOn = false, lectureBrut = false;   // v1.3 : onglet « Flux brut » : relevé complet, sans filtre
 static uint32_t demandeFaite = 0;         // demande terminée, résultat pas encore annoncé à Supabase
+static bool majDemandee = false;          // v1.9 : « maj » reçu en UDP, passage chez le serveur à faire
+static uint32_t dernierReboot = 0;        // v1.8 : n° de la dernière commande « redémarrer à distance » déjà faite (gardé en NVS → pas de boucle)
 // v1.5 : « lire » reçu en UDP (Device Controller de 1NCE) : lecture tout de suite, relevé envoyé même sans changement
 static bool udpLire = false;              // reçu, lecture pas encore lancée
 static bool lectureForcee = false;        // la lecture en cours répond à « lire »
@@ -165,6 +168,30 @@ static int proto = PROTO_DDCMP;
 static filtre::ContexteDex ctxDex;        // FAS 480 : erreurs déjà vues
 static uint32_t derniereSonde = 0;
 
+// v1.8 : enregistrement des octets de la liaison (pour comprendre une panne). Mémoire-tampon des dernières
+// trames échangées (envoyées → et reçues ←), gardée en RAM. En cas d'échec de lecture, ces octets sont
+// joints au message suivant (champ « diag ») : au plus une fois par panne, taille bornée (data 4G minimale).
+static std::deque<std::string> traceBrut;        // dernières trames, en hexadécimal (au plus TRACE_MAX)
+static const size_t TRACE_MAX = 24;              // ~24 trames : largement assez pour une session (START…FINISH)
+static std::string diagPanne;                    // octets de la dernière panne, en attente d'envoi (vidé après l'envoi)
+static void noterBrut(bool envoi, const uint8_t* o, size_t n) {
+  char h[16]; snprintf(h, sizeof h, "%lu.%02lu", (unsigned long)(millis() / 1000 % 10000), (unsigned long)(millis() % 1000 / 10));   // v1.9 : instant (secondes)
+  std::string ligne = std::string(h) + (envoi ? ">" : "<") + ddcmp::hex(o, n, 24);   // au plus 24 octets par trame
+  traceBrut.push_back(ligne);
+  while (traceBrut.size() > TRACE_MAX) traceBrut.pop_front();
+}
+// Construit le texte « diag » (borné à ~1000 octets) à partir de la mémoire-tampon, au moment d'une panne.
+static void preparerDiagPanne(const std::string& raison) {
+  std::string d = "v" FW_VERSION " ";
+  if (horlogeOk) { HeureLocale h = horloge::bruxelles(utcMaintenant()); char b[24]; snprintf(b, sizeof b, "%02u/%02u %02u:%02u:%02u ", h.jour, h.mois, h.heure, h.minute, h.seconde); d += b; }
+  d += raison;
+  // v1.9 : si tout ne tient pas, on garde les trames les plus RÉCENTES (celles de la panne)
+  size_t place = 1000 > d.size() ? 1000 - d.size() : 0, debut = traceBrut.size();
+  while (debut > 0 && traceBrut[debut - 1].size() + 1 <= place) { debut--; place -= traceBrut[debut].size() + 1; }
+  for (size_t i = debut; i < traceBrut.size(); i++) { d += "\n"; d += traceBrut[i]; }
+  diagPanne = d;
+}
+
 // ---------------- Liaison avec la machine (UART 2 → module MAX3232) ----------------
 struct MachineIo : MoteurDdcmp::Io {
   int available() override { return MachineSerial.available(); }
@@ -185,6 +212,7 @@ struct Ecoute : MoteurDdcmp::Ecouteur {
     Serial.print("[RS232] "); Serial.println(t.c_str());
   }
   void brut(bool envoi, const uint8_t* o, size_t n) override {
+    noterBrut(envoi, o, n);          // v1.8 : gardé en mémoire-tampon pour comprendre une éventuelle panne
 #if DETAILS_DDCMP
     Serial.print(envoi ? "[RS232]    → " : "[RS232]    ← "); Serial.println(ddcmp::hex(o, n, 24).c_str());
 #endif
@@ -213,9 +241,12 @@ struct Ecoute : MoteurDdcmp::Ecouteur {
       echecsSurveillance++;
       Serial.println("[RS232] (surveillance : la machine n'a pas répondu, nouvel essai plus tard)");
     } else {
-      if (!surveillance || echecsSurveillance == 2) nbEchecs++;
+      bool vraiePanne = !surveillance || echecsSurveillance == 2;   // pas un simple essai de surveillance raté
+      if (vraiePanne) nbEchecs++;
       if (surveillance) echecsSurveillance++;
       statutOk = false;
+      // v1.8 : à la première vraie panne, on garde les octets échangés (joints au prochain message, champ « diag »)
+      if (vraiePanne) { size_t f = erreur.find(". "); preparerDiagPanne(f != std::string::npos ? erreur.substr(0, f) : erreur.substr(0, 120)); }
       // v1.6.2 : à Broodautomate, seulement la 1re phrase (ex. « La machine ne répond pas (10 START sans réponse). ») :
       // l'explication est ajoutée par l'appli. Avant, le texte complet (≈ 330 octets) était coupé à 240 et doublait le signal de vie.
       { size_t f = erreur.find(". "); statut = String((f != std::string::npos && f >= 20 && f < 160 ? erreur.substr(0, f + 1) : erreur.substr(0, 160)).c_str()); }
@@ -239,6 +270,7 @@ static MoteurDdcmp::Reglages reglagesDdcmp() { MoteurDdcmp::Reglages r; r.identi
 static MoteurDdcmp moteur(machineIo, ecoute, reglagesDdcmp());
 // En DEX, c'est le boîtier qui interroge la machine : le moteur DDCMP ne doit pas lire les octets à sa place
 static void pompe() { if (proto != PROTO_DEX) moteur.poll(); }
+static bool moteurSecours() { return proto != PROTO_DEX && moteur.secoursUtilise(); }
 
 // Relevé reçu : gardé pour l'envoi (les relevés de contrôle identiques au précédent ne sont pas renvoyés,
 // sauf celui d'une lecture demandée avec « Lire maintenant » : Broodautomate attend sa réponse)
@@ -302,7 +334,7 @@ static String dixiemes(int32_t t) { char b[16]; snprintf(b, sizeof b, "%s%ld,%ld
 static void chargerMemoire() {
   std::string t;
   Preferences p;
-  if (p.begin(NVS_ESPACE, true)) { t = p.getString("mem", "").c_str(); p.end(); }
+  if (p.begin(NVS_ESPACE, true)) { t = p.getString("mem", "").c_str(); dernierReboot = p.getUInt("reboot", 0); p.end(); }   // v1.8 : + n° du dernier redémarrage distant
   if (filtre::depuisTexte(t, memConfirmee))
     Serial.printf("[Mémoire] Retrouvée (gardée malgré l'arrêt) : machine « %s », %u groupes d'événements déjà envoyés%s%s.\n", memConfirmee.machine.c_str(),
                   (unsigned)memConfirmee.groupes.size(), memConfirmee.tempConnue ? ", température " : "", memConfirmee.tempConnue ? (dixiemes(memConfirmee.temp) + " °C").c_str() : "");
@@ -403,6 +435,17 @@ static void nouvelleDemande(uint32_t d, bool brut) {
   demandeId = d; demandeBrutOn = brut;
   lectureDemandee = true;
 }
+// v1.8 : redémarrage du boîtier commandé à distance. Le serveur envoie un n° (qui augmente à chaque appui du bouton
+// dans l'appli). On garde ce n° dans la NVS AVANT de redémarrer : au redémarrage, le même n° ne relance pas de boucle.
+static void verifierReboot(uint32_t id) {
+  if (!id || id == dernierReboot) return;
+  Preferences p;
+  if (p.begin(NVS_ESPACE, false)) { p.putUInt("reboot", id); p.end(); }   // garder d'abord (anti-boucle), puis redémarrer
+  dernierReboot = id;
+  Serial.printf("[Boîtier] Redémarrage demandé à distance (commande n°%u).\n", (unsigned)id);
+  delay(800);
+  ESP.restart();
+}
 // Passage chez Supabase (fonction ba_boitier de la base) : annonce le résultat de la demande terminée,
 // et reçoit la demande en attente s'il y en a une. Réponse : {"ok" : true, "t" : 1793330340, "dem" : 12}
 static bool demander() {
@@ -433,6 +476,9 @@ static bool demander() {
     bool brut = false;
     envoi::lireBool(rep, "brut", brut);
     if (envoi::lireNombre(rep, "dem", d) && d) nouvelleDemande(d, brut);
+    uint32_t rbt = 0;
+    if (envoi::lireNombre(rep, "reboot", rbt)) verifierReboot(rbt);        // v1.8 : redémarrage à distance (ne revient pas si pas de nouveau n°)
+    maj::verifier(rep, modem, FW_VERSION);                                 // v1.8 : mise à jour à distance si le serveur en propose une
     return true;
   }
   demandesRatees++;
@@ -472,6 +518,10 @@ static bool envoyer(const Releve* r) {
   b += ",\"hb\":" + std::to_string(HEARTBEAT_MIN) + ",\"rd\":" + std::to_string(READ_EVERY_MIN);
   b += ",\"lu\":" + std::to_string(nbLectures) + ",\"ko\":" + std::to_string(nbEchecs);
   b += std::string(",\"premier\":") + (premierEnvoi ? "true" : "false");
+  b += ",\"ram\":" + std::to_string(ESP.getFreeHeap()) + ",\"ramin\":" + std::to_string(ESP.getMinFreeHeap()) + ",\"rambl\":" + std::to_string(ESP.getMaxAllocHeap());   // v1.9 : mémoire libre, minimum vu, plus grand bloc
+  if (moteurSecours()) b += ",\"secours\":true";      // v1.9 : la machine n'accepte plus que le code de secours (à signaler)
+  if (!diagPanne.empty()) { b += ",\"diag\":"; envoi::json(b, diagPanne); }   // v1.8 : octets de la dernière panne (joints une fois, vidés après confirmation)
+  if (!maj::dernierResultat.empty()) { b += ",\"majr\":"; envoi::json(b, maj::dernierResultat); }   // v1.8 : résultat de la dernière tentative de mise à jour
   bool avecResultat = viaUdp && demandeFaite;      // v1.6.1 : le résultat de « Lire maintenant » voyage dans ce message UDP
   if (avecResultat) {
     b += ",\"fait\":" + std::to_string(demandeFaite) + std::string(",\"dok\":") + (demandeOk ? "true" : "false");
@@ -487,7 +537,7 @@ static bool envoyer(const Releve* r) {
     if (modem.udpPret && envoyerParUdp(b, udpBase + seq, retourUdp ? 1 : 2)) {
       nbEnvois++; echecsSuite = 0; premierEnvoi = false;
       dernierEnvoiOk = millis(); dernierStatutEnvoye = statut;
-      udpEchecDepuis = 0;
+      udpEchecDepuis = 0; diagPanne.clear(); maj::confirmer();   // v1.8 : octets de panne arrivés ; et nouvelle version confirmée si en probation
       if (avecResultat) { Serial.printf("[Demande] Résultat de la demande n°%u annoncé à Broodautomate (par UDP).\n", (unsigned)demandeFaite); demandeFaite = 0; demandeOk = true; demandeMsg = ""; }
       if (repliHttps) Serial.println(F("[Envoi] ✔ L'UDP remarche : retour à l'envoi par UDP."));
       repliHttps = false;
@@ -521,7 +571,7 @@ static bool envoyer(const Releve* r) {
   if (envoi::lireNombre(rep, "t", t) && (!horlogeOk || millis() - derniereSynchro > 3600000UL)) reglerHeure(t, "serveur Supabase");
   if (code == 200 && envoi::reponseOk(rep)) {
     nbEnvois++; echecsSuite = 0; premierEnvoi = false;
-    dernierEnvoiOk = millis(); dernierStatutEnvoye = statut;
+    dernierEnvoiOk = millis(); dernierStatutEnvoye = statut; diagPanne.clear(); maj::confirmer();   // v1.8 : octets arrivés ; nouvelle version confirmée si en probation
     Serial.println(F("[Envoi] ✔ Reçu par Supabase (réponse 200)."));
     if (confirmeRepli) {
       repliHttps = true; dernierEssaiUdp = millis();
@@ -657,10 +707,21 @@ static void ecouteUdp() {
       }
       else Serial.println(F("[UDP] (mode essai : le boîtier ne lit pas la machine)"));
     }
+    // v1.9 : « maj » reçu en UDP = demander UNE fois au serveur (HTTPS) s'il propose une mise à jour. Nécessaire en tout-UDP (Melrose) :
+    // le boîtier n'y passe jamais de lui-même (économie de 4G).
+    if (m == "maj" || m == "update") { majDemandee = true; udpEnvoyerTexte(String("MAJ OK")); }
+    // v1.8 : « reboot » (ou restart / herstart) reçu en UDP = redémarrage du boîtier à distance. Commande ponctuelle
+    // (envoyée une fois par le Device Controller) : pas de risque de boucle, on peut redémarrer directement.
+    if (m == "reboot" || m == "restart" || m == "herstart" || m == "redemarre") {
+      Serial.println(F("[UDP] → Redémarrage du boîtier demandé à distance."));
+      udpEnvoyerTexte(String("REBOOT OK"));
+      delay(800);
+      ESP.restart();
+    }
     if (!toutEnUdp()) udpEnvoyerTexte(String("RECU ") + String(m.substr(0, 40).c_str()));   // v1.6.2 : en tout-UDP, le résultat suffit
   }
   if (!modem.udpPret) return;
-  if (udpVivantDemande || (UDP_VIVANT_MIN > 0 && now - udpDernierEnvoi >= (uint32_t)UDP_VIVANT_MIN * 60000UL)) {
+  if (udpVivantDemande || (UDP_VIVANT_MIN > 0 && millis() - udpDernierEnvoi >= (uint32_t)UDP_VIVANT_MIN * 60000UL)) {
     udpVivantDemande = false;
     udpEnvoyerTexte(String("VIVANT ") + String((unsigned long)(now / 1000)) + "s signal " + String(modem.csq) + " recus " + String((unsigned long)udpNbRecus));
   }
@@ -720,6 +781,7 @@ void setup() {
   Serial.println();
   Serial.println(F("============================================================"));
   Serial.printf("Broodautomate — boîtier 4G LILYGO v%s\n", FW_VERSION);
+  maj::auDemarrage();               // v1.8 : si une mise à jour vient d'être installée, la surveiller / revenir en arrière si elle est fautive
   Serial.printf("Mode %d : %s\n", MODE, MODE == 0 ? "NORMAL (lecture de la machine + envoi)" : MODE == 1 ? "ESSAI 4G sans machine" : "ESSAI de la liaison RS232 (sans 4G)");
   if (ECOUTE_UDP && MODE != 2) Serial.printf("Carte 1NCE : le boîtier écoute le port UDP %d (« lire » envoyé par le Device Controller = lecture tout de suite)\n", UDP_PORT_ECOUTE);
   if (MODE == 0) Serial.printf("Surveillance de la machine toutes les %d s (0 = non) ; relevé de contrôle au moins chaque %d min ; « Lire maintenant » vérifié toutes les %d s\n", SURVEILLE_VENTES_SEC, RELEVE_ALLEGE ? RELEVE_CONTROLE_MIN : READ_EVERY_MIN, DEMANDE_EVERY_SEC);
@@ -840,7 +902,8 @@ void loop() {
 
   // Bouton « Lire maintenant » : regarder s'il y a une demande (toutes les DEMANDE_EVERY_SEC),
   // ou annoncer tout de suite le résultat d'une demande terminée
-  if (!reseauUtilise && !toutEnUdp() && DEMANDE_EVERY_SEC > 0 && !strstr(DEVICE_KEY, "COLLE_ICI") && modem.reseau && !moteur.occupe() && (int32_t)(millis() - prochaineDemande) >= 0) {
+  if (!reseauUtilise && (majDemandee || (!toutEnUdp() && DEMANDE_EVERY_SEC > 0)) && !strstr(DEVICE_KEY, "COLLE_ICI") && modem.reseau && !moteur.occupe() && (majDemandee || (int32_t)(millis() - prochaineDemande) >= 0)) {
+    majDemandee = false;
     if (!modem.encoreConnecte()) prochaineDemande = millis() + 30000UL;
     else {
       bool ok = demander();
@@ -850,8 +913,13 @@ void loop() {
       prochaineDemande = millis() + attente;
     }
   }
+  maj::surveiller();   // v1.8 : une nouvelle version en probation qui ne parle pas au serveur → retour à l'ancienne
   // Sécurité : rien n'est passé depuis 12 heures → redémarrage complet du boîtier
-  if (now > 12UL * 3600000UL && (dernierEnvoiOk == 0 || now - dernierEnvoiOk > 12UL * 3600000UL)) {
+  // v1.8 : l'heure est relue ICI (« fin ») : « now » date du début du tour, et un envoi réussi pendant ce tour met « dernierEnvoiOk »
+  // APRÈS « now ». La différence devenait négative (4,29 milliards de ms) et le boîtier redémarrait à tort au premier envoi réussi
+  // après 12 h de marche (vu à Melrose : 33 fois du 11/12 au 30/12/2026, entre 12 h 00 et 12 h 30).
+  uint32_t fin = millis();
+  if (fin > 12UL * 3600000UL && (dernierEnvoiOk == 0 || fin - dernierEnvoiOk > 12UL * 3600000UL)) {
     Serial.println(F("[Boîtier] Aucun envoi réussi depuis 12 h : redémarrage."));
     delay(500);
     ESP.restart();
