@@ -258,7 +258,7 @@ type Journal = { n: number | null; sig: string | null; varie?: boolean };
 // Ce relevé montre-t-il une NOUVELLE coupure notée par la machine ? true / false / null (impossible à dire).
 //   relevé allégé : les lignes des coupures n'y sont que si le journal a changé ; les mêmes lignes qu'avant = relevé renvoyé
 //   (réponse perdue) : rien de nouveau. Relevé complet : on compare le nombre de coupures.
-//   Journal plein (10) : une coupure de plus chasse la plus ancienne, le nombre ne change plus. Les LIGNES changent (v5.39.9), sauf
+//   Journal plein (10) : une coupure de plus chasse la plus ancienne, le nombre ne change plus. Les LIGNES changent (v5.40.0), sauf
 //   si les dix sont identiques (horloge arrêtée) : là seulement, impossible à dire.
 function powNouvelle(p: Pow, av: Journal): boolean | null {
   if (!p.releve) return null;
@@ -756,7 +756,7 @@ Deno.serve(async (req: Request) => {
   else if (lecture.porte === false) porte = { ouverte: false, depuis: new Date().toISOString(), alerte: false };
 
   // v5.39 : journal des coupures de la machine, gardé dans l'état du boîtier : « pw » = nombre de coupures, « pws » = empreinte de
-  // leurs lignes, « pwv » = pas toutes à la même heure (v5.39.9), au dernier relevé qui les donnait
+  // leurs lignes, « pwv » = pas toutes à la même heure (v5.40.0), au dernier relevé qui les donnait
   const pow = lirePow(raw, b.role);
   const bi = boitier.info || {};
   let journal: Journal = { n: typeof bi.pw === "number" ? bi.pw : null, sig: typeof bi.pws === "string" ? bi.pws : null, varie: bi.pwv === true };
@@ -768,11 +768,17 @@ Deno.serve(async (req: Request) => {
     if (j.sig != null) { journal = j; pwq = null; } else pwq = new Date().toISOString();
   }
   const journalApres = powApres(pow, journal);
+  // Boîtier v1.9 : « diag » = derniers messages échangés avant la panne, envoyés une fois : gardés jusqu'à la panne suivante.
+  const diagNouveau = typeof b.diag === "string" && b.diag ? texte(b.diag, 1200) : null;
+  const diag = diagNouveau ?? (typeof bi.diag === "string" ? bi.diag : null);
+  const diagAt = diagNouveau ? new Date().toISOString() : (typeof bi.diagAt === "string" ? bi.diagAt : null);
   const info = {
     fw: texte(b.fw, 20), mode: nombre(b.mode), seq: nombre(b.seq), up: nombre(b.up), rssi: nombre(b.rssi),
     op: texte(b.op, 40), st: texte(b.st, 240), stok: b.stok === true, lok: nombre(b.lok),
     hb: nombre(b.hb), rd: nombre(b.rd), lu: nombre(b.lu), ko: nombre(b.ko), premier: b.premier === true, ec: nombre(b.ec), porte,
     pw: journalApres.n, pws: journalApres.sig, pwv: journalApres.varie === true, pwq: journalApres.sig == null ? pwq : null,
+    ...(diag ? { diag, diagAt } : {}), ...(b.ram != null ? { ram: nombre(b.ram), ramin: nombre(b.ramin), rambl: nombre(b.rambl) } : {}),
+    ...(b.secours === true ? { secours: true } : {}),
   };
   const { error: e2 } = await admin.from("devices").update({ last_seen: new Date().toISOString(), info }).eq("id", boitier.id);
   if (e2) return reponse({ ok: false, error: "mise à jour : " + e2.message, t }, 500);

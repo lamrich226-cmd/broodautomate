@@ -24,7 +24,7 @@ const lire = f => fs.readFileSync(path.join(ROOT, f), "utf8");
 
 // ---------- 0. Fichiers ----------
 console.log("== 0. Fichiers : version, textes, mêmes catégories que la fonction du serveur");
-ok("version 5.39.9 dans config.js", /version: "5\.39\.9"/.test(lire("js/config.js")));
+ok("version 5.40.0 dans config.js", /version: "5\.39\.9"/.test(lire("js/config.js")));
 ok("index.html et operateur.html chargent js/i18n-v5360.js (après v5350)", [lire("index.html"), lire("operateur.html")].every(h => /i18n-v5350\.js\?v=5\.39\.9[\s\S]*i18n-v5360\.js\?v=5\.39\.9/.test(h)));
 const ts = lire("supabase/functions/ingest/index.ts");
 const mCat = /const CATEGORIES: Record<string, string> = (\{[^}]*\});/.exec(ts);

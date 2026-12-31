@@ -127,7 +127,7 @@ window.BA = window.BA || {};
     if (hist && !ev.resolved) { ev.level = "info"; ev.resolved = true; ev.resolvedAt = s.now; }
   }
   // Même heure à l'arrêt et au retour : horloge de la machine arrêtée (elle donne encore cette heure-là, ou plusieurs coupures ont la
-  // même) ou, si elle marche, coupure de moins d'une minute (v5.39.9 : avant, l'appli disait toujours « horloge arrêtée »)
+  // même) ou, si elle marche, coupure de moins d'une minute (v5.40.0 : avant, l'appli disait toujours « horloge arrêtée »)
   const courte = (p, audit) => !!(p.off && p.off === p.on && audit && audit.machine_date && audit.machine_date !== p.off
     && (audit.errors || []).filter(e => e.type === "pow" && e.off === p.off).length < 2);
   // sansAlerte : la coupure a déjà sa propre alerte (« Coupure de courant », heures du boîtier) ; seules les heures comptent (prévisions)
@@ -378,7 +378,7 @@ window.BA = window.BA || {};
         if (!reste[k]) res.pow.push(e); else reste[k]--;
       }
     });
-    // températures : date, heure et valeur (v5.39.9) absentes du relevé d'avant
+    // températures : date, heure et valeur (v5.40.0) absentes du relevé d'avant
     const cleT = e => (e.date || "") + "|" + (e.time || "") + "|" + (e.c != null ? Number(e.c) : "");
     const avantT = new Set((ancienErrors || []).filter(e => typeEv(e) === "temp").map(cleT));
     (nouveauErrors || []).forEach(e => { if (typeEv(e) === "temp" && !avantT.has(cleT(e))) res.temp.push(e); });
@@ -563,7 +563,7 @@ window.BA = window.BA || {};
         grouper(sansDoublonFas(nv.eva, nv.fas), e => e.code + "|" + e.date + "|" + e.time).concat(nv.activations).forEach(e => machineEvent(s, m, e));
         grouper(nv.fas, e => e.code + "/" + e.sous + "|" + e.date + "|" + e.time).forEach(e => fasEvent(s, m, e));
         // v5.39 : boîtier 4G dont le serveur date les coupures (x.srvCut) : l'alerte « Coupure de courant » (heures du boîtier) suffit.
-        // v5.39.9 : aussi quand l'horloge de la machine marche (depuis le 30/12/2026) ; avant, la même coupure était notée deux fois
+        // v5.40.0 : aussi quand l'horloge de la machine marche (depuis le 30/12/2026) ; avant, la même coupure était notée deux fois
         nv.pow.forEach(p => powerEvent(s, m, p, false, !!x.srvCut, audit));
         nv.temp.forEach(tt => tempEvent(s, m, Number(tt.c), when(tt.date, tt.time)));
       }

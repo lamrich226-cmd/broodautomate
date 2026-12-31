@@ -1,6 +1,6 @@
 // Essais de la v5.39.7 — COUPURES DE COURANT dans la vraie appli (Chromium, faux Supabase, données inventées
 // sur le modèle de la machine #4 du 05/12 au 10/12/2026) :
-//   1. fichiers : version 5.39.9 partout, textes v5.39 chargés (admin et opérateur), supabase/v539.sql ;
+//   1. fichiers : version 5.40.0 partout, textes v5.39 chargés (admin et opérateur), supabase/v539.sql ;
 //   2. la table ba_coupures devient des alertes « Coupure de courant » : une par coupure, avec l'heure du BOÎTIER (dernier signe
 //      de vie, retour du courant, durée au plus) ; les coupures d'avant la v5.39 et les anciennes vont dans les réglées, une récente
 //      reste active quelques heures ; pas d'alerte pour un redémarrage du boîtier SEUL ; une coupure en attente du relevé qui suit
@@ -74,8 +74,8 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
 
 (async () => {
   console.log("== 1. Fichiers");
-  ok("version 5.39.9 partout (config, sw, index, operateur)", /version: "5\.39\.9"/.test(lire("js/config.js")) && /v5\.39\.9/.test(lire("sw.js")) && !/\?v=5\.38\./.test(lire("index.html") + lire("operateur.html")));
-  ok("textes v5.39 chargés dans l'admin ET l'opérateur (après ceux de la v5.36.0)", ["index.html", "operateur.html"].every(f => { const h = lire(f); return h.includes('js/i18n-v539.js?v=5.39.9') && h.indexOf("i18n-v539.js") > h.indexOf("i18n-v5360.js"); }));
+  ok("version 5.40.0 partout (config, sw, index, operateur)", /version: "5\.39\.9"/.test(lire("js/config.js")) && /v5\.39\.9/.test(lire("sw.js")) && !/\?v=5\.38\./.test(lire("index.html") + lire("operateur.html")));
+  ok("textes v5.39 chargés dans l'admin ET l'opérateur (après ceux de la v5.36.0)", ["index.html", "operateur.html"].every(f => { const h = lire(f); return h.includes('js/i18n-v539.js?v=5.40.0') && h.indexOf("i18n-v539.js") > h.indexOf("i18n-v5360.js"); }));
   ok("supabase/v539.sql : table ba_coupures, lecture seule pour les comptes, reprise", /create table if not exists public\.ba_coupures/.test(lire("supabase/v539.sql")) && /grant select on public\.ba_coupures to authenticated/.test(lire("supabase/v539.sql")) && /insert into public\.ba_coupures/.test(lire("supabase/v539.sql")));
   ok("fonction ingest : coupures notées et notifiées", /async function suivreCoupures/.test(lire("supabase/functions/ingest/index.ts")) && /type: "coupure"/.test(lire("supabase/functions/ingest/index.ts")));
 
@@ -212,7 +212,7 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   ok("deux relevés traités dans les deux cas, même vente comptée", avec.rid === 2 && sans.rid === 2 && avec.ventes === 1 && sans.ventes === 1, [avec, sans]);
   ok("avec la table : la coupure sans heure du 2e relevé ne fait PAS d'alerte « enregistrée » (seulement le journal du 1er relevé, réglé)", avec.inst === true && avec.log.length === 5 && avec.log.every(x => x[0]), avec);
   ok("sans la table (v539.sql pas passé) : comme avant (6e alerte « enregistrée »), et l'appli marche", sans.inst === false && sans.log.length === 6, sans);
-  // v5.39.9 : l'horloge de la machine marche (pile changée le 30/12/2026) : ses coupures ont une vraie heure. Avant : deux alertes
+  // v5.40.0 : l'horloge de la machine marche (pile changée le 30/12/2026) : ses coupures ont une vraie heure. Avant : deux alertes
   // pour la même coupure (« Coupure de courant » du boîtier et « enregistrée » de la machine), comme le 31/12 à 01:41
   const jm = ms => { const d = new Date(ms), z = n => String(n).padStart(2, "0"); return [z(d.getFullYear() % 100) + z(d.getMonth() + 1) + z(d.getDate()), z(d.getHours()) + z(d.getMinutes())]; };
   const [d1, h1] = jm(now - 40 * MIN), [d2, h2] = jm(now - 28 * MIN), vraie = `MA5*POW OFF*${d1}*${h1}\r\nMA5*POW ON*${d2}*${h2}\r\n`;

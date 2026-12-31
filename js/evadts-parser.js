@@ -517,7 +517,7 @@ BA.EvaDts = {
     const cleFas = e => e.code + "/" + (e.sous || "") + "|" + (e.date || "") + "|" + (e.time || "");
     const clePow = e => (e.off || "") + "|" + (e.on || "");
 
-    // v5.39.9 : la valeur aussi : quand l'horloge de la machine est arrêtée, toutes les températures ont la même heure
+    // v5.40.0 : la valeur aussi : quand l'horloge de la machine est arrêtée, toutes les températures ont la même heure
     // (avant : « trop chaud » pouvait passer inaperçu si le relevé d'avant donnait déjà une température)
     const cleTemp = e => (e.date || "") + "|" + (e.time || "") + "|" + (e.c != null ? Number(e.c) : "");
     const res = { eva: [], fas: [], pow: [], activations: [], temp: [] };

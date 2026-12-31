@@ -43,6 +43,7 @@ window.BA = window.BA || {};
   // ---------------- Nouvelles alertes ----------------
   Object.assign(M.EVENTS, {
     BOX_FAIL:   { cat: "tech", level: "warn" },   // le boîtier n'arrive plus à lire la machine
+    BOX_CODE:   { cat: "tech", level: "warn" },   // v5.40 : la machine n'accepte plus que le code de secours
     BOX_SILENT: { cat: "tech", level: "warn" },   // le boîtier n'envoie plus rien
     BOX_WRONG:  { cat: "tech", level: "err" }     // le relevé vient d'une autre machine (boîtier déplacé ?)
   });
@@ -293,7 +294,7 @@ window.BA = window.BA || {};
     audit.delta_count = appliquer ? diff.deltaCount : null;
     audit.delta_value = appliquer ? diff.deltaValue : null;
     // v5.39 : srvCut = le serveur date les coupures de ce boîtier (table ba_coupures lue) : les coupures du journal de la machine ne
-    // font pas leur propre alerte ; c'est « Coupure de courant » (heures du boîtier) qui les montre (v5.39.9 : horloge arrêtée ou non)
+    // font pas leur propre alerte ; c'est « Coupure de courant » (heures du boîtier) qui les montre (v5.40.0 : horloge arrêtée ou non)
     const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien && !reset ? { total_count: ancien.total_count } : null, diff, nv, srvCut: coupInstalled === true };
     let fait = false;
     BA.Store.update(s => {
@@ -371,6 +372,9 @@ window.BA = window.BA || {};
         && (!m.lastSeen || now - m.lastSeen > 30 * MIN);
       if (failing && !open("BOX_FAIL")) todo.push(st => BA.Model.addEvent(st, m.num, "BOX_FAIL", { msg: String(info.st).slice(0, 200) }));
       if ((!alive || info.stok === true) && open("BOX_FAIL")) todo.push(st => BA.Model.resolveEvents(st, m.num, "BOX_FAIL"));
+      // v5.40 : boîtier v1.9 : lecture faite avec le code de secours (la machine a changé son code toute seule)
+      if (alive && info.secours === true && !open("BOX_CODE")) todo.push(st => BA.Model.addEvent(st, m.num, "BOX_CODE", { msg: (d0 && d0.name) || "" }));
+      if (info.secours !== true && info.stok === true && open("BOX_CODE")) todo.push(st => BA.Model.resolveEvents(st, m.num, "BOX_CODE"));
     });
     if (todo.length) BA.Store.update(st => {
       // l'heure actuelle pour les alertes, et les machines retrouvées par leur numéro du moment
@@ -994,6 +998,8 @@ window.BA = window.BA || {};
       ["hb", t("bx_det_hb"), Number(i.hb) > 0 ? every(i.hb) : "—"],
       ["ec", t("bx_det_ec"), udpBox(d) ? t("bx_det_ec_udp") : every(ecMin)],
       ["msg", t("bx_det_msg"), i.st ? avecAide(i.st) : "—"],
+      ...(Number(i.ram) > 0 ? [["ram", t("bx_det_ram"), t("bx_det_ram_v", { a: Math.round(i.ram / 1024), b: Math.round((i.ramin || i.ram) / 1024) })]] : []),   // v5.40 (boîtier v1.9)
+      ...(i.diag ? [["diag", t("bx_det_diag"), (i.diagAt ? F.dt(Date.parse(i.diagAt)) + "\n" : "") + i.diag]] : []),
       ["door", t("bx_det_door"), i.porte ? (i.porte.ouverte ? t("bx_door_open", { d: i.porte.depuis ? F.dt(Date.parse(i.porte.depuis)) : "—" }) : t("bx_door_closed")) : "—"],
       // v5.29 : carte 1NCE : l'estimation (faite pour l'HTTPS, 5 à 9 Ko par échange) serait fausse : le vrai chiffre est dans « Consommation 4G »
       ...(udpBox(d) ? [["data", t("bx_det_data_1nce_l"), t("bx_det_data_1nce")]] : [

@@ -113,7 +113,7 @@ window.BA = window.BA || {};
   // et les 20 dernières demandes « Lire maintenant ». Relu en ouvrant l'onglet, avec « Actualiser », et chaque minute.
   const J = { at: 0, busy: false, reports: null, demandes: null, err: "" };
   const parsed = new Map();                                  // n° d'envoi → résumé décodé (décodé une seule fois)
-  const TECH = ["BOX_SILENT", "BOX_FAIL", "BOX_WRONG", "READ_FAIL", "READ_BAD", "READ_FIRST", "COUNTERS_DOWN", "COUNTERS_RESET", "SALES_IMPLAUSIBLE"];
+  const TECH = ["BOX_SILENT", "BOX_FAIL", "BOX_CODE", "BOX_WRONG", "READ_FAIL", "READ_BAD", "READ_FIRST", "COUNTERS_DOWN", "COUNTERS_RESET", "SALES_IMPLAUSIBLE"];
 
   async function loadJournal(force) {
     if (!CLOUD()) { drawJournal(); return; }
