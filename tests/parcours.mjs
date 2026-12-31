@@ -9,6 +9,7 @@
 // node parcours.mjs <dossier du site> <dossier des captures>   (~12 min)
 //   LANGUES=fr          une seule langue (plus rapide)
 //   CONTROLE_SEUL=1     seulement le contrôle du détecteur
+//   MAINTENANT=2027-01-01T00:20:00+01:00   un autre jour (changement d'année, d'heure…)
 //   SEULEMENT_REMPLIR=1 seulement le changement de langue et le Remplir
 import { createRequire } from "node:module";
 import fs from "node:fs"; import path from "node:path"; import http from "node:http";
@@ -32,7 +33,7 @@ const srv = http.createServer((req, res) => {
 });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const LANGUES = (process.env.LANGUES || "fr,nl,en").split(",");
-const NOW = new Date("2026-11-27T13:00:00+01:00").getTime(), H = 3600000, DAY = 86400000;
+const NOW = new Date(process.env.MAINTENANT || "2026-11-27T13:00:00+01:00").getTime(), H = 3600000, DAY = 86400000;
 const USERS = [
   { id: "11111111-2222-3333-4444-555555555555", email: "amor@test.be", password: "Secret-123" },
   { id: "99999999-2222-3333-4444-555555555555", email: "op@test.be", password: "Secret-456", meta: { role: "operator" } }];

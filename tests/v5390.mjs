@@ -1,6 +1,6 @@
 // Essais de la v5.39.7 — COUPURES DE COURANT dans la vraie appli (Chromium, faux Supabase, données inventées
 // sur le modèle de la machine #4 du 05/12 au 10/12/2026) :
-//   1. fichiers : version 5.39.7 partout, textes v5.39 chargés (admin et opérateur), supabase/v539.sql ;
+//   1. fichiers : version 5.39.9 partout, textes v5.39 chargés (admin et opérateur), supabase/v539.sql ;
 //   2. la table ba_coupures devient des alertes « Coupure de courant » : une par coupure, avec l'heure du BOÎTIER (dernier signe
 //      de vie, retour du courant, durée au plus) ; les coupures d'avant la v5.39 et les anciennes vont dans les réglées, une récente
 //      reste active quelques heures ; pas d'alerte pour un redémarrage du boîtier SEUL ; une coupure en attente du relevé qui suit
@@ -74,8 +74,8 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
 
 (async () => {
   console.log("== 1. Fichiers");
-  ok("version 5.39.7 partout (config, sw, index, operateur)", /version: "5\.39\.7"/.test(lire("js/config.js")) && /v5\.39\.7/.test(lire("sw.js")) && !/\?v=5\.38\./.test(lire("index.html") + lire("operateur.html")));
-  ok("textes v5.39 chargés dans l'admin ET l'opérateur (après ceux de la v5.36.0)", ["index.html", "operateur.html"].every(f => { const h = lire(f); return h.includes('js/i18n-v539.js?v=5.39.7') && h.indexOf("i18n-v539.js") > h.indexOf("i18n-v5360.js"); }));
+  ok("version 5.39.9 partout (config, sw, index, operateur)", /version: "5\.39\.9"/.test(lire("js/config.js")) && /v5\.39\.9/.test(lire("sw.js")) && !/\?v=5\.38\./.test(lire("index.html") + lire("operateur.html")));
+  ok("textes v5.39 chargés dans l'admin ET l'opérateur (après ceux de la v5.36.0)", ["index.html", "operateur.html"].every(f => { const h = lire(f); return h.includes('js/i18n-v539.js?v=5.39.9') && h.indexOf("i18n-v539.js") > h.indexOf("i18n-v5360.js"); }));
   ok("supabase/v539.sql : table ba_coupures, lecture seule pour les comptes, reprise", /create table if not exists public\.ba_coupures/.test(lire("supabase/v539.sql")) && /grant select on public\.ba_coupures to authenticated/.test(lire("supabase/v539.sql")) && /insert into public\.ba_coupures/.test(lire("supabase/v539.sql")));
   ok("fonction ingest : coupures notées et notifiées", /async function suivreCoupures/.test(lire("supabase/functions/ingest/index.ts")) && /type: "coupure"/.test(lire("supabase/functions/ingest/index.ts")));
 
@@ -160,7 +160,7 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   await A.p.evaluate(() => { BA.I18n.set("fr", "admin"); BA.Shell.go("technique"); }); await sleep(700);
   await A.p.click("[data-tq-tab=boxes]"); await sleep(500);
   txt = await A.p.innerText("#app-main");
-  ok("détail du boîtier : liste des coupures et redémarrages (le redémarrage seul y est)", /Coupures de courant et redémarrages/.test(txt) && /redémarrage du boîtier seul \(pas de coupure de la machine\)/.test(txt) && /boîtier et machine sans courant/.test(txt) && /machine coupée, boîtier allumé/.test(txt) && /l'horloge de la machine est arrêtée/.test(txt), txt.match(/Coupures de courant[\s\S]{0,600}/));
+  ok("détail du boîtier : liste des coupures et redémarrages (le redémarrage seul y est)", /Coupures de courant et redémarrages/.test(txt) && /redémarrage du boîtier seul \(pas de coupure de la machine\)/.test(txt) && /boîtier et machine sans courant/.test(txt) && /machine coupée, boîtier allumé/.test(txt) && /Heures données par le boîtier : dernier signe de vie, puis retour\./.test(txt) && !/horloge de la machine/.test(txt), txt.match(/Coupures de courant[\s\S]{0,600}/));
   ok("détail du boîtier : début, fin et durée comme la notification (10/12 soir d'avant : 22:38:00 → 22:48:04 · 10 min 04 s)",
     /\d\d\/\d\d 22:38:00 → 22:48:04 · 10 min 04 s au plus — coupure notée par la machine/.test(txt) && new RegExp("\\d\\d/\\d\\d " + hms(bas(now - 95 * MIN)) + " → " + hms(haut(now - 61 * MIN)) + " · 34 min \\d\\d s au plus — boîtier et machine sans courant").test(txt), txt.match(/\d\d\/\d\d [\d:]+ → .*/g));
   await A.p.screenshot({ path: path.join(OUT, "technique-boitier.png"), fullPage: false });
@@ -190,19 +190,21 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   ok("téléphone 375 px : rien ne dépasse", larg);
 
   console.log("\n== 5. Journal de la machine (horloge arrêtée) : avec et sans la table");
-  async function relevesDansMonde(avecTable) {
+  // pow2 : lignes « POW » du 2e relevé (par défaut : horloge arrêtée) ; cuts : lignes de ba_coupures
+  async function relevesDansMonde(avecTable, pow2, cuts, id5, temp2) {
     const f = new FakeSupabase({ boitiers: true, users: USERS });
     f.baState = [{ id: "main", version: 3, data: etat(), updated_at: iso(now) }];
     f.t.machines = [{ id: MID, name: "Melrose", city: "Antwerpen", serial: null, model: null, status: "unknown", temp_c: 4.5, last_seen: null, created_at: "2026-10-27T10:00:00Z" }];
     f.t.devices.push({ id: DEV, name: "Melrose", machine_id: MID, key_hash: "b".repeat(64), last_seen: iso(now - MIN), created_at: "2026-10-27T10:00:00Z", info: { fw: "1.7.0 1NCE UDP", mode: 0, stok: true, st: "ok", hb: 30 } });
-    if (avecTable) f.t.ba_coupures = [];
-    const W = await appareil(avecTable ? "avec" : "sans", "index.html", { fake: f });
+    if (avecTable) f.t.ba_coupures = cuts || [];
+    const W = await appareil((avecTable ? "avec" : "sans") + (pow2 ? "-heure" : ""), "index.html", { fake: f });
     f.t.device_reports.push({ id: 1, device_id: DEV, machine_id: MID, raw: RELEVE(100, 5, false), role: "boitier", received_at: iso(now - 30 * MIN) });
     await tour(W.p);
-    f.t.device_reports.push({ id: 2, device_id: DEV, machine_id: MID, raw: RELEVE(101, 6, true), role: "boitier", received_at: iso(now - 10 * MIN) });
+    f.t.device_reports.push({ id: 2, device_id: DEV, machine_id: MID, raw: (pow2 ? RELEVE(101, 0, true).replace("MA5*TEMPER", pow2 + "MA5*TEMPER") : RELEVE(101, 6, true)).replace(/ID5\*[^\r\n]*/, x => id5 ? "ID5*" + id5 : x).replace("*1311*+149", x => temp2 ? "*1311*" + temp2 : x), role: "boitier", received_at: iso(now - 10 * MIN) });
     f.t.devices[0].last_seen = iso(now);
     await tour(W.p); await sleep(500);
-    const r = await W.p.evaluate(() => { const s = BA.Store.get(); return { rid: (s.machines[0].g4 || {}).rid, log: s.events.filter(e => e.code === "POWER_LOG").map(e => [!!e.resolved, e.level]), inst: BA.Boitiers.coupuresInstallees(), ventes: s.journal.filter(j => j.k === "sale").length }; });
+    const r = await W.p.evaluate(() => { const s = BA.Store.get(); return { rid: (s.machines[0].g4 || {}).rid, log: s.events.filter(e => e.code === "POWER_LOG").map(e => [!!e.resolved, e.level]), inst: BA.Boitiers.coupuresInstallees(), ventes: s.journal.filter(j => j.k === "sale").length,
+      chaud: s.events.filter(e => e.code === "TEMP_HIGH" && !e.resolved).map(e => e.data.temp), temp: s.machines[0].temp, textes: s.events.filter(e => e.code === "POWER_LOG").map(e => BA.UI.eventHtml(s, e, false).replace(/<[^>]*>/g, " ")), cut: s.events.filter(e => e.code === "POWER_CUT").length, o: Object.values(s.daily).reduce((n, d) => n + ((d["4"] || {}).o || 0), 0) }; });
     await W.ctx.close();
     return r;
   }
@@ -210,10 +212,27 @@ const RELEVE = (ventes, pairs, partiel) => ["DXS*FAS000000001*VA*V1/6*1", "ST*00
   ok("deux relevés traités dans les deux cas, même vente comptée", avec.rid === 2 && sans.rid === 2 && avec.ventes === 1 && sans.ventes === 1, [avec, sans]);
   ok("avec la table : la coupure sans heure du 2e relevé ne fait PAS d'alerte « enregistrée » (seulement le journal du 1er relevé, réglé)", avec.inst === true && avec.log.length === 5 && avec.log.every(x => x[0]), avec);
   ok("sans la table (v539.sql pas passé) : comme avant (6e alerte « enregistrée »), et l'appli marche", sans.inst === false && sans.log.length === 6, sans);
+  // v5.39.9 : l'horloge de la machine marche (pile changée le 30/12/2026) : ses coupures ont une vraie heure. Avant : deux alertes
+  // pour la même coupure (« Coupure de courant » du boîtier et « enregistrée » de la machine), comme le 31/12 à 01:41
+  const jm = ms => { const d = new Date(ms), z = n => String(n).padStart(2, "0"); return [z(d.getFullYear() % 100) + z(d.getMonth() + 1) + z(d.getDate()), z(d.getHours()) + z(d.getMinutes())]; };
+  const [d1, h1] = jm(now - 40 * MIN), [d2, h2] = jm(now - 28 * MIN), vraie = `MA5*POW OFF*${d1}*${h1}\r\nMA5*POW ON*${d2}*${h2}\r\n`;
+  const uneCoupure = [ligne(21, { depuis: iso(now - 41 * MIN), retour: iso(now - 28 * MIN), vu_at: iso(now - 27 * MIN), boitier: true, machine: true, total: 1, precis: true })];
+  const heureAvec = await relevesDansMonde(true, vraie, uneCoupure), heureSans = await relevesDansMonde(false, vraie);
+  ok("horloge qui marche, avec la table : UNE seule alerte pour la coupure (« Coupure de courant », heures du boîtier)", heureAvec.cut === 1 && heureAvec.log.length === 5, heureAvec);
+  ok("… et ses 12 minutes comptent toujours dans les jours anormaux (prévisions)", Math.abs(heureAvec.o - 0.2) < 0.011 && Math.abs(heureSans.o - 0.2) < 0.011, [heureAvec.o, heureSans.o]);
+  ok("horloge qui marche, sans la table : l'alerte « enregistrée » de la machine reste", heureSans.cut === 0 && heureSans.log.length === 6, heureSans);
+  // coupure de moins d'une minute, horloge en marche : arrêt et retour à la même minute (avant : « son horloge était arrêtée », faux)
+  const courte = `MA5*POW OFF*${d1}*${h1}\r\nMA5*POW ON*${d1}*${h1}\r\n`, hd = d1.slice(4) + "/" + d1.slice(2, 4) + "/20" + d1.slice(0, 2) + " " + h1.slice(0, 2) + ":" + h1.slice(2);
+  const cMarche = await relevesDansMonde(false, courte, null, `${d2}*${h2}`), cArret = await relevesDansMonde(false, courte, null, `${d1}*${h1}`), cDeux = await relevesDansMonde(false, courte + courte, null, `${d2}*${h2}`);
+  ok("coupure de moins d'une minute, horloge en marche : « moins d'une minute, vers … »", cMarche.log.length === 6 && cMarche.textes.filter(x => x.includes("La machine a été sans courant moins d'une minute, vers " + hd + " (horloge de la machine).")).length === 1, cMarche.textes.slice(-1));
+  ok("… horloge vraiment arrêtée (la machine donne encore cette heure) ou deux coupures à la même minute : « son horloge était arrêtée »", [cArret, cDeux].every(r => r.textes.filter(x => x.includes("son horloge était arrêtée (elle indiquait " + hd + ")")).length >= 1 && !r.textes.some(x => x.includes("moins d'une minute"))), [cArret.textes.slice(-1), cDeux.textes.slice(-1)]);
+  // horloge arrêtée : toutes les températures ont la même heure ; une nouvelle valeur trop haute doit quand même alerter
+  const chaud = await relevesDansMonde(true, null, null, null, "+195"), pareil = await relevesDansMonde(true);
+  ok("horloge arrêtée : 19,5 °C après 14,9 °C (même heure écrite par la machine) → alerte température ; même valeur → rien", chaud.chaud.length === 1 && Number(chaud.chaud[0]) === 19.5 && Number(chaud.temp) === 19.5 && pareil.chaud.length === 0 && Number(pareil.temp) === 14.9, [chaud.chaud, chaud.temp, pareil.chaud, pareil.temp]);
   const tSans = await (async () => { const W = await appareil("sans-txt", "index.html", { fake: (() => { const f = new FakeSupabase({ boitiers: true, users: USERS }); f.baState = [{ id: "main", version: 3, data: Object.assign(etat(), { events: [{ id: 1, t: now - H, num: 4, code: "POWER_LOG", cat: "power", level: "warn", key: "p261204 1311|261204 1311", data: { off: "04/12/2026 13:11", on: "04/12/2026 13:11", key: "p261204 1311|261204 1311" }, resolved: true, resolvedAt: now - H, archived: false }, { id: 2, t: now - 2 * H, num: 4, code: "POWER_LOG", cat: "power", level: "warn", key: "pa|b", data: { off: "09/12/2026 22:54", on: "09/12/2026 22:56", key: "pa|b" }, resolved: true, resolvedAt: now - 2 * H, archived: false }] }), updated_at: iso(now) }]; f.t.machines = []; return f; })() });
     await W.p.evaluate(() => { BA.Shell.state.alertFilter = "all"; BA.Shell.state.alertCat = "all"; BA.Shell.go("alerts"); }); await sleep(600);
     const x = await W.p.innerText("#app-main"); await W.ctx.close(); return x; })();
-  ok("ancienne alerte « enregistrée » sans heure : texte clair (horloge arrêtée)", /La machine a noté une coupure de courant dans son journal, sans heure fiable : son horloge est arrêtée \(elle indique toujours 04\/12\/2026 13:11\)\./.test(tSans), tSans.match(/La machine a.*/g));
+  ok("ancienne alerte « enregistrée » sans heure : texte clair (horloge arrêtée)", /La machine a noté une coupure de courant dans son journal, sans heure fiable : son horloge était arrêtée \(elle indiquait 04\/12\/2026 13:11\)\./.test(tSans), tSans.match(/La machine a.*/g));
   ok("ancienne alerte avec vraies heures de la machine : texte d'avant", /La machine a été sans courant de 09\/12\/2026 22:54 à 09\/12\/2026 22:56 \(horloge de la machine\)\./.test(tSans), tSans.match(/La machine a.*/g));
 
   console.log("\n== 6. Erreurs");

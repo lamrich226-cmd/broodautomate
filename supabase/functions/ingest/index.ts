@@ -237,41 +237,47 @@ async function enteteVapid(endpoint: string, cles: { pub: string; priv: JsonWebK
 }
 
 // ---------- v5.39 : coupures de courant ----------
-// La machine note ses coupures dans son journal (« MA5*POW OFF » / « MA5*POW ON », ses 10 dernières), mais son horloge est arrêtée :
-// toutes portent la même date. L'heure vient donc du BOÎTIER : son dernier message avant, son redémarrage (« premier », « up »).
+// La machine note ses coupures dans son journal (« MA5*POW OFF » / « MA5*POW ON », ses 10 dernières), mais son horloge peut être arrêtée
+// (jusqu'au 30/12/2026 : toutes à la même date). L'heure vient donc du BOÎTIER : son dernier message avant, son redémarrage (« premier », « up »).
 const POW_MAX = 10;
-type Pow = { releve: boolean; partiel: boolean; lignes: boolean; n: number; sig: string };
+type Pow = { releve: boolean; partiel: boolean; lignes: boolean; n: number; sig: string; varie: boolean };
 // releve : lecture de la machine par le boîtier (compteurs VA1) ; partiel : relevé allégé (boîtier v1.7) ; lignes : il contient des
-// lignes de coupures ; n : nombre de « POW OFF » ; sig : empreinte de ces lignes (un relevé renvoyé à l'identique a la même)
+// lignes de coupures ; n : nombre de « POW OFF » ; sig : empreinte de ces lignes (un relevé renvoyé à l'identique a la même) ;
+// varie : ces coupures n'ont pas toutes la même heure (l'horloge de la machine marche : pile changée le 30/12/2026)
 function lirePow(raw: string, role: unknown): Pow {
   const r = raw || "";
   const l = r.match(/MA5\*POW O(?:FF|N)[^\r\n]*/g) || [];
   let h = 2166136261;
   for (const ch of l.join("\n")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
   return { releve: !!r && role !== "machine" && /(^|\n)VA1\*/.test(r), partiel: r.indexOf("MA5*BOITIER*PARTIEL") >= 0,
-    lignes: l.length > 0, n: l.filter((x) => x.startsWith("MA5*POW OFF")).length, sig: l.length ? h.toString(36) : "" };
+    lignes: l.length > 0, n: l.filter((x) => x.startsWith("MA5*POW OFF")).length, sig: l.length ? h.toString(36) : "",
+    varie: new Set(l.map((x) => x.trim())).size > 2 };
 }
 // Journal des coupures au dernier relevé qui le donnait : nombre de coupures et empreinte de leurs lignes (inconnus : null)
-type Journal = { n: number | null; sig: string | null };
+type Journal = { n: number | null; sig: string | null; varie?: boolean };
 // Ce relevé montre-t-il une NOUVELLE coupure notée par la machine ? true / false / null (impossible à dire).
 //   relevé allégé : les lignes des coupures n'y sont que si le journal a changé ; les mêmes lignes qu'avant = relevé renvoyé
-//   (réponse perdue) : rien de nouveau. Relevé complet : on compare le nombre de coupures. Journal plein (10) : une coupure de
-//   plus n'y change plus rien.
+//   (réponse perdue) : rien de nouveau. Relevé complet : on compare le nombre de coupures.
+//   Journal plein (10) : une coupure de plus chasse la plus ancienne, le nombre ne change plus. Les LIGNES changent (v5.39.9), sauf
+//   si les dix sont identiques (horloge arrêtée) : là seulement, impossible à dire.
 function powNouvelle(p: Pow, av: Journal): boolean | null {
   if (!p.releve) return null;
   if (p.partiel) {
     if (p.lignes) return av.sig == null ? null : p.sig !== av.sig;     // rien à quoi comparer : impossible à dire
-    return av.n != null && av.n >= POW_MAX ? null : false;
+    return av.n != null && av.n >= POW_MAX && av.varie !== true ? null : false;
   }
   if (av.n == null) return null;
   if (p.n > av.n) return true;
   if (p.n < av.n) return null;                    // journal effacé ou réécrit : impossible à dire
-  return p.n >= POW_MAX ? null : false;
+  if (p.n < POW_MAX) return false;
+  if (av.sig == null) return null;
+  if (p.sig !== av.sig) return true;
+  return p.varie ? false : null;
 }
 // Journal à retenir après ce message (pour le relevé suivant)
 function powApres(p: Pow, av: Journal): Journal {
   if (!p.releve || (p.partiel && !p.lignes)) return av;
-  return { n: p.n, sig: p.sig };
+  return { n: p.n, sig: p.sig, varie: p.varie };
 }
 const BXL = new Intl.DateTimeFormat("fr-BE", { timeZone: "Europe/Brussels", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 function momentBxl(ms: number, secondes: boolean): { jour: string; heure: string } {
@@ -491,7 +497,7 @@ async function powConnu(deviceId: string): Promise<Journal> {
     const { data, error } = await admin.from("device_reports").select("raw, role").eq("device_id", deviceId).order("id", { ascending: false }).limit(50);
     if (!error) for (const r of data || []) {
       const p = lirePow(r.raw || "", r.role);
-      if (p.releve && (p.lignes || !p.partiel)) return { n: p.n, sig: p.sig };
+      if (p.releve && (p.lignes || !p.partiel)) return { n: p.n, sig: p.sig, varie: p.varie };
     }
   } catch (e) { console.error("coupures (journal)", e); }
   return { n: null, sig: null };
@@ -750,10 +756,10 @@ Deno.serve(async (req: Request) => {
   else if (lecture.porte === false) porte = { ouverte: false, depuis: new Date().toISOString(), alerte: false };
 
   // v5.39 : journal des coupures de la machine, gardé dans l'état du boîtier : « pw » = nombre de coupures, « pws » = empreinte de
-  // leurs lignes, au dernier relevé qui les donnait
+  // leurs lignes, « pwv » = pas toutes à la même heure (v5.39.9), au dernier relevé qui les donnait
   const pow = lirePow(raw, b.role);
   const bi = boitier.info || {};
-  let journal: Journal = { n: typeof bi.pw === "number" ? bi.pw : null, sig: typeof bi.pws === "string" ? bi.pws : null };
+  let journal: Journal = { n: typeof bi.pw === "number" ? bi.pw : null, sig: typeof bi.pws === "string" ? bi.pws : null, varie: bi.pwv === true };
   // pas encore connu (1er relevé après la mise à jour) : repris des relevés gardés ; une recherche sans résultat n'est refaite
   // qu'après 6 h (pwq), pour ne pas relire 50 relevés à chaque envoi
   let pwq: string | null = typeof bi.pwq === "string" ? bi.pwq : null;
@@ -766,7 +772,7 @@ Deno.serve(async (req: Request) => {
     fw: texte(b.fw, 20), mode: nombre(b.mode), seq: nombre(b.seq), up: nombre(b.up), rssi: nombre(b.rssi),
     op: texte(b.op, 40), st: texte(b.st, 240), stok: b.stok === true, lok: nombre(b.lok),
     hb: nombre(b.hb), rd: nombre(b.rd), lu: nombre(b.lu), ko: nombre(b.ko), premier: b.premier === true, ec: nombre(b.ec), porte,
-    pw: journalApres.n, pws: journalApres.sig, pwq: journalApres.sig == null ? pwq : null,
+    pw: journalApres.n, pws: journalApres.sig, pwv: journalApres.varie === true, pwq: journalApres.sig == null ? pwq : null,
   };
   const { error: e2 } = await admin.from("devices").update({ last_seen: new Date().toISOString(), info }).eq("id", boitier.id);
   if (e2) return reponse({ ok: false, error: "mise à jour : " + e2.message, t }, 500);

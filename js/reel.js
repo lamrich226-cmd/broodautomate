@@ -126,10 +126,18 @@ window.BA = window.BA || {};
     });
     if (hist && !ev.resolved) { ev.level = "info"; ev.resolved = true; ev.resolvedAt = s.now; }
   }
-  function powerEvent(s, m, p, hist) {
+  // Même heure à l'arrêt et au retour : horloge de la machine arrêtée (elle donne encore cette heure-là, ou plusieurs coupures ont la
+  // même) ou, si elle marche, coupure de moins d'une minute (v5.39.9 : avant, l'appli disait toujours « horloge arrêtée »)
+  const courte = (p, audit) => !!(p.off && p.off === p.on && audit && audit.machine_date && audit.machine_date !== p.off
+    && (audit.errors || []).filter(e => e.type === "pow" && e.off === p.off).length < 2);
+  // sansAlerte : la coupure a déjà sa propre alerte (« Coupure de courant », heures du boîtier) ; seules les heures comptent (prévisions)
+  function powerEvent(s, m, p, hist, sansAlerte, audit) {
     const [d1, h1] = String(p.off || "").split(" "), [d2, h2] = String(p.on || "").split(" ");
-    const ev = M.addEvent(s, m.num, "POWER_LOG", { off: when(d1, h1) || "?", on: when(d2, h2) || "?", key: "p" + (p.off || "") + "|" + (p.on || "") });
-    if (!ev.resolved) { ev.resolved = true; ev.resolvedAt = s.now; }
+    if (!sansAlerte) {
+      const ev = M.addEvent(s, m.num, "POWER_LOG", Object.assign({ off: when(d1, h1) || "?", on: when(d2, h2) || "?", key: "p" + (p.off || "") + "|" + (p.on || "") },
+        courte(p, audit) ? { court: 1 } : {}));
+      if (!ev.resolved) { ev.resolved = true; ev.resolvedAt = s.now; }
+    }
     const a = machineMs(d1, h1), b = machineMs(d2, h2);
     if (!hist && a && b && b > a && b - a < 7 * DAY) addSpan(s, m.num, a, b, "o");
   }
@@ -370,8 +378,8 @@ window.BA = window.BA || {};
         if (!reste[k]) res.pow.push(e); else reste[k]--;
       }
     });
-    // températures : comme avant (date et heure absentes du relevé d'avant)
-    const cleT = e => (e.date || "") + "|" + (e.time || "");
+    // températures : date, heure et valeur (v5.39.9) absentes du relevé d'avant
+    const cleT = e => (e.date || "") + "|" + (e.time || "") + "|" + (e.c != null ? Number(e.c) : "");
     const avantT = new Set((ancienErrors || []).filter(e => typeEv(e) === "temp").map(cleT));
     (nouveauErrors || []).forEach(e => { if (typeEv(e) === "temp" && !avantT.has(cleT(e))) res.temp.push(e); });
     const ici = memoireEvenements(nouveauErrors);
@@ -481,7 +489,7 @@ window.BA = window.BA || {};
         // avec titre et explication ; seuls les événements suivants deviennent des alertes actives
         grouper(nv.eva, e => e.code + "|" + e.date + "|" + e.time).forEach(e => machineEvent(s, m, e, true));
         grouper(nv.fas, e => e.code + "/" + e.sous + "|" + e.date + "|" + e.time).forEach(e => fasEvent(s, m, e, true));
-        nv.pow.forEach(p => powerEvent(s, m, p, true));
+        nv.pow.forEach(p => powerEvent(s, m, p, true, false, audit));
       } else if (diff.anomalies) {
         const ev = M.addEvent(s, m.num, "COUNTERS_DOWN", { a: x.ancien ? x.ancien.total_count : "?", b: audit.total_count, key: "d" + x.t });
         ev.resolved = true; ev.resolvedAt = s.now;
@@ -554,9 +562,9 @@ window.BA = window.BA || {};
       if (!diff.baseline && !impossible && !vieuxUsb) {
         grouper(sansDoublonFas(nv.eva, nv.fas), e => e.code + "|" + e.date + "|" + e.time).concat(nv.activations).forEach(e => machineEvent(s, m, e));
         grouper(nv.fas, e => e.code + "/" + e.sous + "|" + e.date + "|" + e.time).forEach(e => fasEvent(s, m, e));
-        // v5.39 : coupure sans heure utilisable (horloge de la machine arrêtée : coupure et retour à la même minute) sur un boîtier 4G
-        // dont le serveur date les coupures (x.srvCut) : l'alerte « Coupure de courant » (heure du boîtier) la remplace
-        nv.pow.forEach(p => { if (!(x.srvCut && p.off && p.off === p.on)) powerEvent(s, m, p); });
+        // v5.39 : boîtier 4G dont le serveur date les coupures (x.srvCut) : l'alerte « Coupure de courant » (heures du boîtier) suffit.
+        // v5.39.9 : aussi quand l'horloge de la machine marche (depuis le 30/12/2026) ; avant, la même coupure était notée deux fois
+        nv.pow.forEach(p => powerEvent(s, m, p, false, !!x.srvCut, audit));
         nv.temp.forEach(tt => tempEvent(s, m, Number(tt.c), when(tt.date, tt.time)));
       }
       // v5.13 : part payée par carte depuis le relevé d'avant, rangée dans la journée (rc = montant, sc = nombre)

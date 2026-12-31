@@ -292,8 +292,8 @@ window.BA = window.BA || {};
     audit.source = "4g";
     audit.delta_count = appliquer ? diff.deltaCount : null;
     audit.delta_value = appliquer ? diff.deltaValue : null;
-    // v5.39 : srvCut = le serveur date les coupures de ce boîtier (table ba_coupures lue) : les coupures sans heure du journal de la
-    // machine (horloge arrêtée) ne font plus leur propre alerte ; c'est « Coupure de courant » (heure du boîtier) qui les montre
+    // v5.39 : srvCut = le serveur date les coupures de ce boîtier (table ba_coupures lue) : les coupures du journal de la machine ne
+    // font pas leur propre alerte ; c'est « Coupure de courant » (heures du boîtier) qui les montre (v5.39.9 : horloge arrêtée ou non)
     const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien && !reset ? { total_count: ancien.total_count } : null, diff, nv, srvCut: coupInstalled === true };
     let fait = false;
     BA.Store.update(s => {
@@ -379,7 +379,7 @@ window.BA = window.BA || {};
   }
 
   // ---------------- v5.39 : coupures de courant (table ba_coupures, remplie par la fonction « ingest ») ----------------
-  // L'heure vient du BOÎTIER (son dernier message avant, son redémarrage) : l'horloge de la machine est arrêtée.
+  // L'heure vient du BOÎTIER (son dernier message avant, son redémarrage) : celle de la machine peut être fausse ou arrêtée.
   // Lu seulement quand un boîtier a envoyé quelque chose depuis le passage d'avant (une coupure n'est notée qu'à un message) ou
   // toutes les 15 min ; d'abord les 50 dernières lignes, ensuite seulement les nouvelles et celles encore « en attente ».
   let coupures = [];            // lignes de ba_coupures, la plus récente d'abord (200 au plus)

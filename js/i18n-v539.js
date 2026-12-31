@@ -1,6 +1,6 @@
 // ============================================================
 // BROODAUTOMATE v5.39.4 — Textes (FR / NL / EN) : coupures de courant
-// L'heure vient du boîtier (dernier signe de vie, redémarrage) : l'horloge de la machine est arrêtée.
+// L'heure vient du boîtier (dernier signe de vie, redémarrage) : celle de la machine peut être fausse ou arrêtée.
 // ============================================================
 (function () {
   const D = BA.I18n.dicts;
@@ -8,7 +8,8 @@
   Object.assign(D.fr, {
     // journal de la machine (alerte « Coupure de courant enregistrée »)
     evd_power_log_n: "La machine a été sans courant de {off} à {on} (horloge de la machine).",
-    evd_power_log_x: "La machine a noté une coupure de courant dans son journal, sans heure fiable : son horloge est arrêtée (elle indique toujours {off}).",
+    evd_power_log_m: "La machine a été sans courant moins d'une minute, vers {off} (horloge de la machine).",
+    evd_power_log_x: "La machine a noté une coupure de courant dans son journal, sans heure fiable : son horloge était arrêtée (elle indiquait {off}).",
     // alerte « Coupure de courant » (heures du boîtier)
     ev_POWER_CUT: "Coupure de courant", evd_POWER_CUT: "{txt}",
     ev_cut_both: "Le boîtier et la machine ont été sans courant. Dernier signe de vie : {dep} ; courant revenu à {ret}. Durée : {dur} au plus.",
@@ -30,12 +31,13 @@
     bx_cut_k_box: "redémarrage du boîtier seul (pas de coupure de la machine)",
     bx_cut_k_wait: "redémarrage du boîtier (vérification de la machine en cours)",
     bx_cut_none: "Aucune coupure notée.",
-    bx_cut_note: "Heures données par le boîtier (dernier signe de vie, puis retour) : l'horloge de la machine est arrêtée. La coupure a eu lieu entre les deux."
+    bx_cut_note: "Heures données par le boîtier : dernier signe de vie, puis retour. La coupure a eu lieu entre les deux."
   });
 
   Object.assign(D.nl, {
     evd_power_log_n: "De automaat was zonder stroom van {off} tot {on} (klok van de automaat).",
-    evd_power_log_x: "De automaat noteerde een stroomonderbreking in zijn logboek, zonder betrouwbaar uur: zijn klok staat stil (hij toont altijd {off}).",
+    evd_power_log_m: "De automaat was minder dan een minuut zonder stroom, rond {off} (klok van de automaat).",
+    evd_power_log_x: "De automaat noteerde een stroomonderbreking in zijn logboek, zonder betrouwbaar uur: zijn klok stond stil (hij toonde {off}).",
     ev_POWER_CUT: "Stroomonderbreking", evd_POWER_CUT: "{txt}",
     ev_cut_both: "Het kastje en de automaat waren zonder stroom. Laatste teken van leven: {dep}; stroom terug om {ret}. Duur: hoogstens {dur}.",
     ev_cut_mach: "De automaat was uitgeschakeld tussen {dep} en {ret} (hoogstens {dur}). Het kastje bleef aan.",
@@ -55,12 +57,13 @@
     bx_cut_k_box: "alleen het kastje herstart (geen onderbreking van de automaat)",
     bx_cut_k_wait: "kastje herstart (automaat wordt nog gecontroleerd)",
     bx_cut_none: "Geen onderbreking genoteerd.",
-    bx_cut_note: "Uren gegeven door het kastje (laatste teken van leven, dan terug): de klok van de automaat staat stil. De onderbreking lag daartussen."
+    bx_cut_note: "Uren gegeven door het kastje: laatste teken van leven, dan terug. De onderbreking lag daartussen."
   });
 
   Object.assign(D.en, {
     evd_power_log_n: "The machine had no power from {off} to {on} (machine clock).",
-    evd_power_log_x: "The machine logged a power cut, with no reliable time: its clock has stopped (it always shows {off}).",
+    evd_power_log_m: "The machine had no power for less than a minute, around {off} (machine clock).",
+    evd_power_log_x: "The machine logged a power cut, with no reliable time: its clock had stopped (it showed {off}).",
     ev_POWER_CUT: "Power cut", evd_POWER_CUT: "{txt}",
     ev_cut_both: "The box and the machine had no power. Last sign of life: {dep}; power back at {ret}. Duration: {dur} at most.",
     ev_cut_mach: "The machine was off between {dep} and {ret} ({dur} at most). The box stayed on.",
@@ -80,6 +83,6 @@
     bx_cut_k_box: "box restarted on its own (no power cut at the machine)",
     bx_cut_k_wait: "box restarted (checking the machine)",
     bx_cut_none: "No power cut recorded.",
-    bx_cut_note: "Times given by the box (last sign of life, then back): the machine clock has stopped. The cut happened in between."
+    bx_cut_note: "Times given by the box: last sign of life, then back. The cut happened in between."
   });
 })();

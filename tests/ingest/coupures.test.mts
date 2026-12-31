@@ -33,6 +33,26 @@ console.log("== Logique pure");
   ok("complet : 10 après 10 = impossible à dire (journal plein)", powNouvelle(lirePow(R(10, false), "boitier"), J(10)) === null);
   ok("complet : 1 après 10 (journal effacé) = impossible à dire", powNouvelle(lirePow(R(1, false), "boitier"), J(10)) === null);
   ok("complet sans journal connu = impossible à dire", powNouvelle(lirePow(R(4, false), "boitier"), { n: null, sig: null }) === null);
+  // v5.39.9 : l'horloge de la machine marche (pile changée le 30/12/2026) : chaque coupure a sa vraie heure. Journal plein : une
+  // coupure de plus chasse la plus ancienne, les lignes changent toujours → on peut de nouveau dire oui ou non
+  const RH = (h: string[], partiel = true) => ["DXS*FAS000000001*VA*V1/6*1", "ID1*FAS000000001* FASTER     *0091* *+120*", "VA1*4928320*16609*4928320*16609*0**0",
+    ...h.flatMap((x) => ["MA5*POW OFF*" + x, "MA5*POW ON*" + x]), ...(partiel ? ["MA5*BOITIER*PARTIEL"] : []), "DXE*1*1"].join("\r\n") + "\r\n";
+  const jours = (de: number, n = 10) => Array.from({ length: n }, (_, i) => "2701" + String(de + i).padStart(2, "0") + "*2230");
+  const JH = (h: string[]) => { const x = lirePow(RH(h), "boitier"); return { n: x.n, sig: x.sig, varie: x.varie }; };
+  ok("« varie » : une seule coupure, ou dix à la même heure = non ; une seule différente = oui",
+    !lirePow(RH(["261231*0141"]), "boitier").varie && !lirePow(R(10), "boitier").varie && !lirePow("", undefined).varie && lirePow(RH(["261231*0141", ...Array(9).fill("261204*1311")]), "boitier").varie);
+  ok("journal plein, vraies heures, complet : une de plus (la plus ancienne chassée) = nouvelle", powNouvelle(lirePow(RH(jours(2), false), "boitier"), JH(jours(1))) === true);
+  ok("journal plein, vraies heures, complet : les mêmes = rien", powNouvelle(lirePow(RH(jours(1), false), "boitier"), JH(jours(1))) === false);
+  ok("journal plein, vraies heures, allégé avec lignes : une de plus = nouvelle ; les mêmes = rien", powNouvelle(lirePow(RH(jours(2)), "boitier"), JH(jours(1))) === true && powNouvelle(lirePow(RH(jours(1)), "boitier"), JH(jours(1))) === false);
+  ok("journal plein, vraies heures, allégé SANS lignes = pas de nouvelle coupure (avant : impossible à dire)", powNouvelle(lirePow(RH([]), "boitier"), JH(jours(1))) === false);
+  ok("journal plein sans empreinte connue = impossible à dire", powNouvelle(lirePow(RH(jours(1), false), "boitier"), { n: 10, sig: null }) === null);
+  // la pile s'use de nouveau : l'horloge s'arrête, les coupures reprennent toutes la même heure
+  { let l = jours(1), oui = 0; for (let i = 0; i < 10; i++) { const n = [...l.slice(1), "270201*0000"]; if (powNouvelle(lirePow(RH(n, false), "boitier"), JH(l)) === true) oui++; l = n; }
+    ok("horloge de nouveau arrêtée : les 10 coupures suivantes sont vues ; ensuite (toutes pareilles) impossible à dire, comme avant",
+      oui === 10 && powNouvelle(lirePow(RH([...l.slice(1), "270201*0000"], false), "boitier"), JH(l)) === null && powNouvelle(lirePow(RH([]), "boitier"), JH(l)) === null, oui); }
+  { let faux = 0; for (let k = 0; k < 3000; k++) { const l = Array.from({ length: 10 }, () => "2701" + String(1 + Math.floor(Math.random() * 3)).padStart(2, "0") + "*2230"), x = "2701" + String(1 + Math.floor(Math.random() * 3)).padStart(2, "0") + "*2230";
+      const pareil = new Set([...l, x]).size === 1, v = powNouvelle(lirePow(RH([...l.slice(1), x], false), "boitier"), JH(l)); if (v !== (pareil ? null : true)) faux++; }
+    ok("3 000 journaux au hasard : une coupure de plus est toujours vue (sauf dix identiques)", faux === 0, faux); }
   const a1 = powApres(lirePow(R(6), "boitier"), J(5)), a2 = powApres(lirePow(R(0), "boitier"), J(5)), a3 = powApres(lirePow(R(0, false), "boitier"), J(5)), a4 = powApres(lirePow("", undefined), J(5));
   ok("journal retenu : allégé avec lignes → nouveau ; sans lignes → celui d'avant ; complet → le sien (même vide) ; signal de vie → celui d'avant",
     a1.n === 6 && a1.sig === J(6).sig && a2.n === 5 && a2.sig === J(5).sig && a3.n === 0 && a3.sig === "" && a4.n === 5, [a1, a2, a3, a4]);
@@ -168,6 +188,33 @@ dev().info.pw = 10; dev().last_seen = iso(Date.now() - 20 * MIN);
 await post({ k: KEY, premier: true, up: 600, seq: 1, raw: RAW(0), role: "boitier" });
 c = DB.ba_coupures[4];
 ok("7. journal plein : machine = impossible à dire (null), vérifiée, notée dans l'historique, AUCUNE notification (v5.39.2)", c.machine === null && c.verifie === true && coupuresNotif().length === 3, [c, coupuresNotif().length]);
+// (7b) v5.39.9 : journal plein, mais l'horloge de la machine marche : coupure confirmée, boîtier seul reconnu
+{
+  const H = (de: number) => Array.from({ length: 10 }, (_, i) => "2701" + String(de + i).padStart(2, "0") + "*2230");
+  const RW = (h: string[], partiel = true) => ["DXS*FAS000000001*VA*V1/6*1", "ST*001*0001", "ID1*FAS000000001* FASTER     *0091* *+120*", "ID5*270111*2231", "VA1*4928320*16609*4928320*16609*0**0", "PA1*11*300*1100*0**1**0*99", "PA2*1005*300120*1005",
+    ...h.flatMap((x) => ["MA5*POW OFF*" + x, "MA5*POW ON*" + x]), ...(partiel ? ["MA5*BOITIER*PARTIEL"] : []), "G85*5A5A", "SE*20*001*0001", "DXE*1*1"].join("\r\n") + "\r\n";
+  const garde = DB.ba_coupures.slice(), gardeN = DB.ba_notifications.slice(), info = Object.assign({}, dev().info);
+  const n0 = DB.ba_coupures.length, c0 = coupuresNotif().length;
+  dev().info = Object.assign({}, info, { pw: null, pws: null, pwq: iso(Date.now()) }); dev().last_seen = iso(Date.now() - 5 * MIN);
+  await post({ k: KEY, premier: false, up: 700, seq: 40, raw: RW(H(1), false), role: "boitier" });
+  ok("7b. relevé complet : journal plein retenu, « pas toutes à la même heure » (pwv)", dev().info.pw === 10 && dev().info.pwv === true && DB.ba_coupures.length === n0, dev().info);
+  dev().last_seen = iso(Date.now() - 60 * MIN);
+  await post({ k: KEY, premier: true, up: 1500, seq: 1, raw: RW([]), role: "boitier" });
+  let d = DB.ba_coupures[n0];
+  ok("7b. boîtier redémarré, aucune coupure nouvelle : machine = non (boîtier seul), aucune notification", d && d.machine === false && d.verifie === true && coupuresNotif().length === c0, d);
+  ok("7b. « pwv » gardé après un relevé sans lignes et un signal de vie", dev().info.pwv === true && (await post({ k: KEY, premier: false, up: 400, seq: 2 })).j.ok && dev().info.pwv === true && dev().info.pw === 10, dev().info);
+  dev().last_seen = iso(Date.now() - 60 * MIN);
+  await post({ k: KEY, premier: true, up: 1600, seq: 1, raw: RW(H(2)), role: "boitier" });
+  d = DB.ba_coupures[n0 + 1];
+  ok("7b. vraie coupure (allégé avec les nouvelles lignes) : machine = oui, une notification", d && d.machine === true && coupuresNotif().length === c0 + 1, d);
+  dev().last_seen = iso(Date.now() - 60 * MIN);
+  await post({ k: KEY, premier: true, up: 1700, seq: 1, raw: RW(H(3), false), role: "boitier" });
+  d = DB.ba_coupures[n0 + 2];
+  ok("7b. vraie coupure vue par un relevé COMPLET : machine = oui, une notification (avant : impossible à dire, rien)", d && d.machine === true && coupuresNotif().length === c0 + 2, d);
+  await post({ k: KEY, premier: false, up: 900, seq: 3, raw: RW(H(3), false), role: "boitier" });
+  ok("7b. le même relevé complet encore une fois : rien de plus", DB.ba_coupures.length === n0 + 3 && coupuresNotif().length === c0 + 2);
+  DB.ba_coupures.length = 0; DB.ba_coupures.push(...garde); DB.ba_notifications.length = 0; DB.ba_notifications.push(...gardeN); dev().info = info;
+}
 // (8) relevés complets : 4 après 3 = coupure de la machine ; puis 4 = rien
 dev().info.pw = 3;
 await post({ k: KEY, premier: false, up: 5000, seq: 20, raw: RAW(4, false), role: "boitier" });
