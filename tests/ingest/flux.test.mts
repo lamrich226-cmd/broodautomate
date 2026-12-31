@@ -75,6 +75,17 @@ await post({ k: KEY, role: "machine", raw: "DXS\nEA1*EGS*261106*1152\nEA2*EGS***
 ok("EGT 11:53 plus récent que EGS 11:52 : porte FERMÉE", DB.devices[0].info.porte.ouverte === false, DB.devices[0].info.porte);
 await post({ k: KEY, role: "machine", raw: "DXS\nEA1*EGT*261106*1160\nDXE" });
 ok("un seul événement EGT : fermée", DB.devices[0].info.porte.ouverte === false);
+// v5.39.8 : la nuit du 31/12/2026 rejouée (vraies lignes de la machine #4) : fausse alerte « porte ouverte depuis plus de 15 min »
+{
+  const alertes = () => DB.ba_notifications.filter(n => /porte ouverte depuis plus de 15 min/.test(n.titre)).length, n0 = alertes();
+  await post({ k: KEY, role: "machine", raw: "DXS*FAS000000001*VA*V1/6*1\r\nEA1*EGS*261231*0139***+120\r\nDXE*1*1\r\n" });
+  ok("31/12 01:38 : la machine annonce la porte ouverte", DB.devices[0].info.porte.ouverte === true);
+  await post({ k: KEY, role: "boitier", raw: "DXS*FAS000000001*VA*V1/6*1\r\nEA1*EGS*261231*0139***+120\r\nEA2*EGS****0\r\nEA1*EGT*261230*0450***+120\r\nEA2*EGT****1\r\nMA5*BOITIER*PARTIEL\r\nDXE*1*1\r\n" });
+  ok("31/12 01:43 : après la coupure, le relevé dit porte fermée = l'appli aussi", DB.devices[0].info.porte.ouverte === false, DB.devices[0].info.porte);
+  DB.devices[0].info.porte.depuis = new Date(Date.now() - 20 * 60000).toISOString();
+  await post({ veille: 1 });
+  ok("veille 20 min plus tard : aucune alerte « porte ouverte »", alertes() === n0, alertes() - n0);
+}
 // v5.13 : notification immédiate à l'ouverture de la porte (réglage « porteNotif », éteint par défaut)
 DB.ba_state = [{ id: "main", data: { settings: {} } }];
 const instant = () => DB.ba_notifications.filter(n => /: porte ouverte$/.test(n.titre)).length;

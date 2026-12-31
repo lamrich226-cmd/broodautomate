@@ -27,6 +27,16 @@ const tel = "DXS*FAS000000001*VA*V1/6*1\nEA1*EGS*251105*0412***+120\nEA2*EGS****
 const r2 = lireReleve(tel);
 ok("porte ouverte : état ouvert, pas de notification immédiate", r2.porte === true && r2.evs.length === 0, r2);
 ok("porte fermée", lireReleve("DXS\nEA1*EGT*251105*0420\nEA2*EGS****0\nDXE").porte === false);
+// v5.39.8 : l'état du capteur (EA2*EGS) passe avant les dates. Vrais relevés de la machine #4 (horloge réparée le 30/12/2026) :
+// porte ouverte à 01:39, machine éteinte 2 min, porte refermée pendant ce temps → aucun « EGT » nouveau, mais EA2*EGS = 0.
+const P = (egs: string, s: string, egt: string, t: string, plus = "") => lireReleve("DXS*FAS000000001*VA*V1/6*1\r\nEA1*EGS*" + egs + "***+120\r\nEA2*EGS****" + s + "\r\nEA1*EGT*" + egt + "***+120\r\nEA2*EGT****" + t + "\r\n" + plus + "DXE*1*1\r\n").porte;
+ok("31/12 01:39 : porte ouverte (EA2*EGS = 1)", P("261231*0139", "1", "261230*0450", "0") === true);
+ok("31/12 01:43 : refermée pendant que la machine était éteinte = FERMÉE", P("261231*0139", "0", "261230*0450", "1", "MA5*POW OFF*261231*0141\r\nMA5*POW ON*261231*0142\r\n") === false);
+ok("30/12 04:45 : refermée, message « EGT » pas encore écrit = FERMÉE", P("261230*0444", "0", "261230*0442", "1") === false);
+ok("cas inverse : ouverte pendant que la machine était éteinte = OUVERTE", P("261230*0448", "1", "261230*0450", "0") === true);
+ok("horloge arrêtée (dates égales) : comme avant", P("261204*1311", "1", "261204*1311", "0") === true && P("261204*1311", "0", "261204*1311", "1") === false);
+ok("message de la machine sans EA2 : la date la plus récente", lireReleve("DXS\nEA1*EGS*261230*0448\nEA1*EGT*261230*0450\nDXE").porte === false && lireReleve("DXS\nEA1*EGS*261231*0139\nEA1*EGT*261230*0450\nDXE").porte === true);
+ok("relevé allégé sans ligne de porte : rien à dire (l'état d'avant est gardé)", lireReleve("DXS\nMA5*TEMPER*261230*2308*+155\nMA5*BOITIER*PARTIEL\nDXE").porte === null);
 const r3 = lireReleve("DXS\nMA5*ERROR*251105*0430*45*54\nEA1*E45*251105*0430***+120\nEA1*ELB_3*251105*0431\nEA7*4*1\nEA1*EGS*251105*0500\nDXE");
 ok("MA5 + E45 au même moment = une seule panne", r3.evs.filter(e => e.type === "panne").length === 1, r3.evs);
 ok("produit épuisé n° 3 notifié", r3.evs.some(e => /épuisé/i.test(e.titre) && /3/.test(e.titre)), r3.evs.map(e => e.titre));

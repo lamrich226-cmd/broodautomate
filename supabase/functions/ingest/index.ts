@@ -84,8 +84,10 @@ function libelle(code: string): [string, string] {
 // Lit un relevé EVA-DTS : événements à notifier + état de la porte (null = le relevé n'en dit rien)
 function lireReleve(raw: string): Lecture {
   const evs: Evenement[] = [];
-  // Porte : le relevé ne garde que la DERNIÈRE ouverture (EGS) et la DERNIÈRE fermeture (EGT), dans un ordre quelconque.
-  // L'état = celui des deux qui est le plus récent (date + heure) ; à égalité ou sans heure, l'indicateur « actif » (EA2).
+  // Porte : l'indicateur « actif » (EA2*EGS) est l'état du capteur au moment de la lecture : il passe d'abord (v5.39.8).
+  // Sans lui (message envoyé par la machine), l'état = le plus récent (date + heure) de la DERNIÈRE ouverture (EGS) et de la
+  // DERNIÈRE fermeture (EGT). Avant, les dates passaient d'abord : une porte refermée pendant que la machine était éteinte
+  // (31/12/2026 : ouverte 01:39, coupure, EA2*EGS = 0 à 01:43, aucun « EGT » nouveau) restait affichée « ouverte ».
   let tS = "", tT = "", egsActif: boolean | null = null;
   const vus = new Set<string>();
   const datesEa1 = new Set<string>();
@@ -132,8 +134,8 @@ function lireReleve(raw: string): Lecture {
     }
   }
   let porte: boolean | null = null;
-  if (tS || tT) porte = tS > tT ? true : tT > tS ? false : (egsActif !== null ? egsActif : (tS ? false : null));
-  else if (egsActif !== null) porte = egsActif;
+  if (egsActif !== null) porte = egsActif;
+  else if (tS || tT) porte = tS > tT ? true : tT > tS ? false : (tS ? false : null);
   // les erreurs « MA5 » sont souvent écrites AVANT la ligne EA1 du même moment : 2e passage
   return { evs: evs.filter((e) => { if (!e.cle.startsWith("MA5|")) return true; const p = e.cle.split("|"); return !datesEa1.has(p[1] + "|" + p[2] + "|" + p[3].padStart(2, "0")); }), porte };
 }
