@@ -179,7 +179,10 @@ inline bool depuisTexte(const std::string& t, Memoire& m) {
   Memoire r; r.machine = t.substr(p, q - p); p = q + 1;
   int64_t v[6];
   for (int i = 0; i < 6; i++) if (!lireNombreMem(t, p, v[i], ';')) return false;
+  // v2.0 : bornes BASSES et HAUTES avant conversion (une NVS corrompue mais de syntaxe valide ne doit pas être
+  // tronquée en un compteur faux ; en cas de doute on refuse → mémoire vide → relevé complet, sans risque).
   if (v[0] < 0 || v[1] < 0 || v[4] < 0 || v[5] < 0 || v[5] > 400) return false;
+  if (v[0] > 4294967295LL || v[1] > 4294967295LL || v[4] > 4294967295LL || v[3] < -2147483648LL || v[3] > 2147483647LL) return false;
   r.ventes = (uint32_t)v[0]; r.lectures = (uint32_t)v[1]; r.tempConnue = v[2] == 1; r.temp = (int32_t)v[3]; r.utcComplet = (uint32_t)v[4];
   for (int64_t i = 0; i < v[5]; i++) {
     if (p + 18 > t.size() || t[p + 8] != '=' || t[p + 17] != ',') return false;

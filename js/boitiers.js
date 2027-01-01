@@ -1000,6 +1000,7 @@ window.BA = window.BA || {};
       ["msg", t("bx_det_msg"), i.st ? avecAide(i.st) : "—"],
       ...(Number(i.ram) > 0 ? [["ram", t("bx_det_ram"), t("bx_det_ram_v", { a: Math.round(i.ram / 1024), b: Math.round((i.ramin || i.ram) / 1024) })]] : []),   // v5.40 (boîtier v1.9)
       ...(i.diag ? [["diag", t("bx_det_diag"), (i.diagAt ? F.dt(Date.parse(i.diagAt)) + "\n" : "") + i.diag]] : []),
+      ...(i.majr ? [["majr", t("bx_det_majr"), (i.majrAt ? F.dt(Date.parse(i.majrAt)) + "\n" : "") + i.majr]] : []),   // v5.40 : résultat de la dernière mise à jour OTA (boîtier v2.0)
       ["door", t("bx_det_door"), i.porte ? (i.porte.ouverte ? t("bx_door_open", { d: i.porte.depuis ? F.dt(Date.parse(i.porte.depuis)) : "—" }) : t("bx_door_closed")) : "—"],
       // v5.29 : carte 1NCE : l'estimation (faite pour l'HTTPS, 5 à 9 Ko par échange) serait fausse : le vrai chiffre est dans « Consommation 4G »
       ...(udpBox(d) ? [["data", t("bx_det_data_1nce_l"), t("bx_det_data_1nce")]] : [
@@ -1261,7 +1262,14 @@ window.BA = window.BA || {};
     const err = BA.Store.update(s => BA.Reel.addMachine(s, { num, id, street, city, region: BA.Store.regionOf(city), serial: plaque }));
     if (err) { U().toast("⚠️ " + t(err)); return null; }
     try { await BA.DB.addMachine({ id, name: street, city, serial: plaque || null }); }
-    catch (e) { if (!/duplicate|unique|exists/i.test(e.message || "")) console.warn("Machine dans Supabase :", e.message); }
+    catch (e) {
+      if (!/duplicate|unique|exists/i.test(e.message || "")) {
+        // §98 : l'enregistrement cloud a échoué (réseau/droits). On PRÉVIENT l'utilisateur (avant, c'était silencieux)
+        // pour qu'il sache que la machine n'est pas encore synchronisée et qu'il réessaie.
+        console.warn("Machine dans Supabase :", e.message);
+        U().toast("⚠️ " + t("bx_error", { e: "machine non enregistrée dans le cloud — " + (e.message || "") }), 8000);
+      }
+    }
     return id;
   }
 

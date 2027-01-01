@@ -67,8 +67,14 @@ inline bool plausible(uint32_t utc) { return utc >= 1767225600u /* 1/1/2026 */ &
 inline bool depuisCclk(const char* p, uint32_t& utc) {
   int y, mo, d, h, mi, s, q = 0; char signe = '+';
   int n = sscanf(p, "%d/%d/%d,%d:%d:%d%c%d", &y, &mo, &d, &h, &mi, &s, &signe, &q);
-  if (n < 6 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 60) return false;
+  if (n < 6 || y < 0 || mo < 1 || mo > 12 || d < 1 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 60) return false;
+  // v2.0 : refuser une date impossible (p.ex. 31/02 ou 31/04) plutôt que de la laisser « déborder » sur le mois suivant
+  { static const int nb[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int an = 2000 + y;
+    int jmax = nb[mo - 1] + ((mo == 2 && ((an % 4 == 0 && an % 100 != 0) || an % 400 == 0)) ? 1 : 0);
+    if (d > jmax) return false; }
   if (n < 8) { q = 0; signe = '+'; }
+  if (q < 0 || q > 56) return false;   // décalage horaire entre -14 h et +14 h (quarts d'heure)
   int64_t l = (int64_t)epoch(2000 + y, mo, d, h, mi, s);
   int64_t dec = (int64_t)q * 15 * 60;
   int64_t u = signe == '-' ? l + dec : l - dec;

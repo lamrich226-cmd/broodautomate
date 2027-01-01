@@ -37,7 +37,7 @@
 #include <Preferences.h>
 #include "maj.h"                    // v1.8 : mise à jour du boîtier à distance (OTA)
 
-#define FW_VERSION "2.0.0"
+#define FW_VERSION "2.0.1"
 
 // v1.3 : si ton config.h date d'avant la v1.3 (il n'a pas cette ligne), la valeur par défaut est prise : tu peux garder ton config.h tel quel
 #ifndef SURVEILLE_VENTES_SEC
@@ -301,6 +301,22 @@ static void ajouterReleve(const std::string& texte, bool machineMaitre, int list
   empiler(aEnvoyer, machineMaitre, liste, dem);
 }
 static void empiler(const std::string& aEnvoyer, bool machineMaitre, int liste, uint32_t dem, const filtre::Memoire* mem) {
+  // v2.0 (garde mémoire) : un relevé plus gros que la file entière (>65000 o) ne doit pas faire sauter la
+  // borne mémoire. Cas quasi impossible en vrai (un relevé fait quelques Ko ; une vente/événement quelques
+  // dizaines d'octets). On distingue pour NE JAMAIS perdre de donnée :
+  //  • relevé de CONTRÔLE (liste 2, cumulatif) : on l'ignore — le prochain relevé contient les MÊMES
+  //    compteurs, donc aucune vente ni aucun total n'est perdu.
+  //  • relevé envoyé par la MACHINE (vente/événement) ou lecture « à la demande » : potentiellement unique →
+  //    on le GARDE ; on vide seulement le reste de la file pour borner la mémoire à ce seul relevé.
+  if (aEnvoyer.size() > 65000) {
+    if (!machineMaitre && !dem) {
+      Serial.printf("[Relevé] ✖ relevé de contrôle anormalement gros (%u o) ignoré ; le prochain aura les mêmes compteurs.\n", (unsigned)aEnvoyer.size());
+      preparerDiagPanne("relevé de contrôle trop gros ignoré (aucune perte : compteurs cumulatifs)");
+      return;
+    }
+    Serial.printf("[Relevé] ⚠ relevé machine/à-la-demande anormalement gros (%u o) : file vidée pour le garder (aucune perte).\n", (unsigned)aEnvoyer.size());
+    while (!file.empty()) { octetsEnFile -= file.front().texte.size(); file.pop_front(); }
+  }
   // place limitée : on enlève d'abord les anciens relevés de contrôle (le suivant contient les mêmes compteurs)
   while (file.size() >= 8 || octetsEnFile + aEnvoyer.size() > 65000) {
     auto it = file.begin();
@@ -439,8 +455,15 @@ static void nouvelleDemande(uint32_t d, bool brut) {
 // dans l'appli). On garde ce n° dans la NVS AVANT de redémarrer : au redémarrage, le même n° ne relance pas de boucle.
 static void verifierReboot(uint32_t id) {
   if (!id || id == dernierReboot) return;
-  Preferences p;
-  if (p.begin(NVS_ESPACE, false)) { p.putUInt("reboot", id); p.end(); }   // garder d'abord (anti-boucle), puis redémarrer
+  // v2.0 (anti-boucle) : on ne redémarre QUE si le n° est enregistré durablement ET relu. Sinon, après le
+  // redémarrage, l'ancien n° reviendrait de la NVS et le serveur redéclencherait le même redémarrage en boucle.
+  bool garde = false;
+  { Preferences p;
+    if (p.begin(NVS_ESPACE, false)) { p.putUInt("reboot", id); garde = (p.getUInt("reboot", 0) == id); p.end(); } }
+  if (!garde) {
+    Serial.println(F("[Boîtier] ✖ Redémarrage distant ignoré : impossible d'enregistrer le n° (anti-boucle)."));
+    return;
+  }
   dernierReboot = id;
   Serial.printf("[Boîtier] Redémarrage demandé à distance (commande n°%u).\n", (unsigned)id);
   delay(800);
@@ -651,6 +674,7 @@ static bool envoyerParUdp(const std::string& b, uint32_t sq, int essais) {
     }
     uint32_t debut = millis();
     while (millis() - debut < (uint32_t)UDP_ATTENTE_ACCUSE_SEC * 1000UL) {
+      pompe();                             // v2.0.1 : la machine reste servie pendant l'attente de l'accusé
       ecouteUdp();
       if (udpAck == sq) return true;
       if (!modem.udpPret) return false;

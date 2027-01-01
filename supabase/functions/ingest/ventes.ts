@@ -41,6 +41,8 @@ export function releveComplet(raw: string): Audit | null {
   try {
     const a = EVA.parse(raw || "");
     if (a.type !== "audit" || (a.g85.present && !a.g85.ok)) return null;
+    // v5.40 : relevé refusé si le compteur total VA1 manque ou est illisible — jamais servir de référence (fausses ventes).
+    if (!a.va1 || a.va1.complete === false) return null;
     const au = EVA.toAudit(a);
     return au && Array.isArray(au.selections) && au.selections.length ? au : null;
   } catch (_e) { return null; }

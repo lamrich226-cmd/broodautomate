@@ -114,7 +114,7 @@ inline bool autorise(const uint8_t* o, size_t len, bool secoursPermis = false) {
       if (n != 16) return false;
       return zero(2, 7) || (secoursPermis && c[2] == 0 && c[3] == 0x02 && c[4] == 0x01 && c[5] == 0 && c[6] == 0);
     }
-    if (c[1] == 0xE2) return n == 9 && c[2] == 0 && (c[3] == 1 || c[3] == 2) && c[4] == 1 && zero(5, 9);
+    if (c[1] == 0xE2) return n == 9 && c[2] == 0 && c[3] == 2 && c[4] == 1 && zero(5, 9);   // v2.0 : liste 2 UNIQUEMENT (liste 1 = données intermédiaires, interdite par la règle de sécurité)
     if (c[1] == 0xFF) return n == 2;                               // Finish
     return false;                                                  // écriture / effacement : interdit
   }
@@ -323,7 +323,7 @@ class MoteurDdcmp {
 
   // Lecture à la demande (liste 2 = contrôle, rien n'est remis à zéro). Faux si une lecture est déjà demandée.
   bool lire(int liste = 2) {
-    if (liste != 1 && liste != 2) { ec_.lectureFinie(false, false, "Seules les listes 1 et 2 sont permises."); return false; }
+    if (liste != 2) { ec_.lectureFinie(false, false, "Seule la liste 2 est permise (liste 1 interdite par la règle de sécurité)."); return false; }   // v2.0 : liste 2 uniquement
     if (dem_.active) return false;
     dem_ = Demande(); dem_.active = true; dem_.liste = liste;
     if (mode_ != AUCUN) { log_("La machine est en train d'envoyer ses données : la lecture partira après.", 'i'); return true; }
@@ -574,7 +574,7 @@ class MoteurDdcmp {
   void startRecu_(const ddcmp::Trame& t) {
     if (mode_ == MAITRE) {
       log_("← START : la machine ouvre elle-même une session, le boîtier lui laisse la main.", 'i');
-      if (dem_.active) { dem_.enCours = false; dem_.cede++; }
+      if (dem_.active) { dem_.enCours = false; dem_.cede++; dem_.secours = false; }   // v2.0.1 : le secours ne survit pas à la session (commande 61 possible entre-temps)
     } else if (mode_ == ESCLAVE) {
       log_("← START : nouvelle session de la machine (la précédente est abandonnée).", 'i');
     } else {
@@ -705,8 +705,21 @@ class MoteurDdcmp {
     int numero = c.size() > 1 ? c[1] : -2;
     if (tr.dernierBloc != -1 && numero == tr.dernierBloc) { log_("Bloc n°" + num_((unsigned)numero) + " déjà reçu (ignoré).", 'w'); return; }
     tr.dernierBloc = numero;
-    if (c.size() > 2) tr.texte.append((const char*)c.data() + 2, c.size() - 2);
-    tr.recu += c.size() > 2 ? (uint32_t)(c.size() - 2) : 0;
+    if (c.size() > 2) {
+      uint32_t add = (uint32_t)(c.size() - 2);
+      // §95 : longueur connue → on n'accepte jamais plus que ce que la machine a annoncé (pas de dépassement).
+      if (tr.longueur != 0xFFFF && tr.recu + add > tr.longueur) add = tr.longueur - tr.recu;
+      // §96 : plafond mémoire par relevé (un flux sans fin ne doit pas épuiser le tas de l'ESP32).
+      static const uint32_t MAX_RELEVE = 65000;
+      if (tr.recu + add > MAX_RELEVE) {
+        log_("✖ Relevé trop volumineux (plafond " + num_(MAX_RELEVE) + " o) : lecture abandonnée.", 'w');
+        erreurLecture_ = "relevé trop volumineux";
+        tr = Transfert();                                  // on jette tout, on ne garde pas un relevé géant
+        if (mode_ == MAITRE) envoyerFinish_(); else { phase_ = P_SESSION; rearmerLien_(); }
+        return;
+      }
+      if (add) { tr.texte.append((const char*)c.data() + 2, add); tr.recu += add; }
+    }
     bool fini = select || (tr.longueur != 0xFFFF && tr.recu >= tr.longueur) || (tr.longueur == 0xFFFF && ddcmp::finitParDxe(tr.texte));
     char et[48]; snprintf(et, sizeof et, "Réception : %u octets…", (unsigned)tr.recu);
     ec_.etat(et);

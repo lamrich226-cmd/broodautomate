@@ -198,7 +198,11 @@ BA.EvaDts = {
             valueTotal:      (num(f[1]) || 0) / 100,
             countTotal:      num(f[2]) || 0,
             valueSinceReset: (num(f[3]) || 0) / 100,
-            countSinceReset: num(f[4]) || 0
+            countSinceReset: num(f[4]) || 0,
+            // v5.40 : le compteur ET la valeur cumulés doivent être réellement présents et numériques.
+            // Sinon (VA1 tronqué), un « 0 » par défaut servirait de référence et le relevé suivant paraîtrait
+            // plein de ventes qui n'ont jamais eu lieu. On marque l'incomplétude pour REFUSER ce relevé.
+            complete:        num(f[1]) !== null && num(f[2]) !== null
           };
           break;
 

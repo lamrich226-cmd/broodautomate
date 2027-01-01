@@ -173,7 +173,7 @@ BA.DDCMP = {
     if (!o || o.length < 8) return false;
     if (o[0] === this.ENQ) {
       if (o.length !== 8 || (o[2] & 0x80)) return false;           // select toujours à 0
-      return [this.ACK, this.NACK, this.START, this.STACK].indexOf(o[1]) >= 0;
+      return [this.ACK, this.START, this.STACK].indexOf(o[1]) >= 0;   // v2.0 : NACK retiré (jamais émis, comme le boîtier)
     }
     if (o[0] !== this.SOH) return false;
     const n = o[1] | ((o[2] & 0x3F) << 8);
@@ -398,12 +398,9 @@ BA.MoteurDdcmp = class {
       return;
     }
     if (!this.mode) return;
-    const code = e.type === "crc_donnees" ? 2 : 17;
-    this.log(e.type === "crc_donnees" ? "⚠ Message n°" + e.xx + " abîmé (CRC des données faux)." : "⚠ En-tête de message incorrect.", "warn");
-    if (!this.nackEnvoye) {
-      this.nackEnvoye = true;
-      await this._controle(BA.DDCMP.nack(this.rx, code, this.saddSession), "NACK n°" + this.rx + " (code " + code + ")");
-    }
+    this.log(e.type === "crc_donnees" ? "⚠ Message n°" + e.xx + " abîmé (CRC des données faux) : on attend la retransmission (pas de NACK)." : "⚠ En-tête de message incorrect : on attend la retransmission (pas de NACK).", "warn");
+    // v2.0 : PLUS DE NACK (alignement sur le firmware du boîtier). Un NACK reçu hors attente peut rendre la
+    // FAS sourde ; la machine retransmet d'elle-même après son délai. On ne répond donc rien ici.
   }
 
   async _trame(t) {
@@ -485,10 +482,9 @@ BA.MoteurDdcmp = class {
     } else if (t.xx === this.rx) {
       this.log("← n°" + t.xx + " reçu une 2e fois (notre ACK s'est perdu) : ACK renvoyé, message ignoré.", "warn");
       await this._controle(D.ack(this.rx, this.saddSession), "ACK n°" + this.rx);
-    } else if (!this.nackEnvoye) {
-      this.nackEnvoye = true;
-      this.log("⚠ Message n°" + t.xx + " hors séquence (attendu n°" + attendu + ").", "warn");
-      await this._controle(D.nack(this.rx, 0, this.saddSession), "NACK n°" + this.rx);
+    } else {
+      // v2.0 : hors séquence → on attend la retransmission, SANS NACK (alignement boîtier ; évite la machine sourde).
+      this.log("⚠ Message n°" + t.xx + " hors séquence (attendu n°" + attendu + ") : on attend la retransmission (pas de NACK).", "warn");
     }
   }
 
@@ -803,6 +799,7 @@ BA.Serial = {
   // Boucle de lecture (modèle recommandé pour Web Serial : une erreur passagère
   // — parité, débordement — donne un nouveau lecteur ; « done » = port fermé)
   async _boucle(port) {
+    let erreursConsec = 0;   // §104 : erreurs qui se répètent sans rien lire → temporisation puis abandon (pas de boucle folle)
     while (this.port === port && port.readable) {
       let reader;
       try { reader = port.readable.getReader(); } catch (e) { break; }
@@ -812,10 +809,14 @@ BA.Serial = {
         while (true) {
           const { value, done } = await reader.read();
           if (done) { fini = true; break; }
+          erreursConsec = 0;   // une lecture a réussi : on repart à zéro
           if (value && value.length && this.moteur) this.moteur.recevoir(value);
         }
       } catch (err) {
         if (this.port === port && this._cb && this._cb.journal) this._cb.journal("Erreur de lecture du port (passagère ?) : " + err.message, "warn");
+        erreursConsec++;
+        if (erreursConsec >= 5) { if (this._cb && this._cb.journal) this._cb.journal("Trop d'erreurs de lecture d'affilée : arrêt de la connexion.", "err"); try { reader.releaseLock(); } catch (e) {} break; }
+        await new Promise(r => setTimeout(r, 200 * erreursConsec));   // temporisation progressive
       } finally {
         try { reader.releaseLock(); } catch (e) { /* déjà libéré */ }
         if (this.reader === reader) this.reader = null;

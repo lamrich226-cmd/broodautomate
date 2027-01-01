@@ -772,6 +772,10 @@ Deno.serve(async (req: Request) => {
   const diagNouveau = typeof b.diag === "string" && b.diag ? texte(b.diag, 1200) : null;
   const diag = diagNouveau ?? (typeof bi.diag === "string" ? bi.diag : null);
   const diagAt = diagNouveau ? new Date().toISOString() : (typeof bi.diagAt === "string" ? bi.diagAt : null);
+  // Boîtier v2.0 : « majr » = résultat de la dernière tentative de mise à jour OTA, envoyé une fois ; gardé jusqu'à la suivante.
+  const majrNouveau = typeof b.majr === "string" && b.majr ? texte(b.majr, 240) : null;
+  const majr = majrNouveau ?? (typeof bi.majr === "string" ? bi.majr : null);
+  const majrAt = majrNouveau ? new Date().toISOString() : (typeof bi.majrAt === "string" ? bi.majrAt : null);
   const info = {
     fw: texte(b.fw, 20), mode: nombre(b.mode), seq: nombre(b.seq), up: nombre(b.up), rssi: nombre(b.rssi),
     op: texte(b.op, 40), st: texte(b.st, 240), stok: b.stok === true, lok: nombre(b.lok),
@@ -779,6 +783,7 @@ Deno.serve(async (req: Request) => {
     pw: journalApres.n, pws: journalApres.sig, pwv: journalApres.varie === true, pwq: journalApres.sig == null ? pwq : null,
     ...(diag ? { diag, diagAt } : {}), ...(b.ram != null ? { ram: nombre(b.ram), ramin: nombre(b.ramin), rambl: nombre(b.rambl) } : {}),
     ...(b.secours === true ? { secours: true } : {}),
+    ...(majr ? { majr, majrAt } : {}),
   };
   const { error: e2 } = await admin.from("devices").update({ last_seen: new Date().toISOString(), info }).eq("id", boitier.id);
   if (e2) return reponse({ ok: false, error: "mise à jour : " + e2.message, t }, 500);

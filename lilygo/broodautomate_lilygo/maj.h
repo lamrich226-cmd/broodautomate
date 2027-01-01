@@ -55,8 +55,23 @@ inline void appliquer(Modem& modem, const std::string& version, const std::strin
     dernierResultat = std::string("vérification : ") + Update.errorString();
     Serial.println(String("[MAJ] ✖ ") + dernierResultat.c_str() + " (empreinte MD5 ?)"); return;
   }
-  Preferences p;
-  if (p.begin("broodauto", false)) { p.putString("maj_v", version.c_str()); p.putUInt("maj_essais", 0); p.putBool("maj_att", true); p.end(); }
+  // v2.0 (sécurité retour arrière) : la probation DOIT être enregistrée et relue AVANT de démarrer sur la
+  // nouvelle version. Sinon, un nouveau programme fautif démarrerait sans filet (auDemarrage ne le surveillerait
+  // pas). Si la NVS refuse, on ANNULE la bascule et on reste sur l'ancien programme.
+  bool probationOk = false;
+  { Preferences p;
+    if (p.begin("broodauto", false)) {
+      p.putString("maj_v", version.c_str()); p.putUInt("maj_essais", 0); p.putBool("maj_att", true);
+      probationOk = p.getBool("maj_att", false);     // relecture de confirmation
+      p.end();
+    } }
+  if (!probationOk) {
+    const esp_partition_t* actuel = esp_ota_get_running_partition();
+    if (actuel) esp_ota_set_boot_partition(actuel);  // annule la bascule : le prochain démarrage reste l'ancien programme
+    dernierResultat = "filet de retour arrière non enregistré : mise à jour annulée (ancien programme gardé)";
+    Serial.println(String("[MAJ] ✖ ") + dernierResultat.c_str());
+    return;                                          // pas de redémarrage : on continue sur l'ancien
+  }
   dernierResultat = "";
   Serial.println(F("[MAJ] ✔ Programme vérifié et installé. Redémarrage sur la nouvelle version…"));
   delay(800); ESP.restart();

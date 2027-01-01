@@ -115,7 +115,10 @@ class Lecteur {
         continue;
       }
       if (c == EOT && !debut) { b.eot = true; return true; }
-      if (debut) b.data.push_back((uint8_t)c);
+      if (debut) {
+        b.data.push_back((uint8_t)c);
+        if (b.data.size() > 8192) { erreur = "Bloc de la machine trop volumineux (flux sans fin ?)."; return false; }  // §96 : borne par bloc
+      }
     }
   }
   bool tenter(std::string& texte, const std::string& id, const char* version, int& etape) {
@@ -150,6 +153,7 @@ class Lecteur {
         envoyer({NAK}); continue;
       }
       nak = 0;
+      if (texte.size() + b.data.size() > 65000) { erreur = "Relevé de la machine trop volumineux (plafond mémoire)."; return false; }  // §96 : borne du relevé complet
       texte.append((const char*)b.data.data(), b.data.size());
       envoyer({DLE, (uint8_t)('0' + ack)}); ack ^= 1; nb++;
       if (b.dernier) break;
