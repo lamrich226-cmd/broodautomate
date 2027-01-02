@@ -1,4 +1,4 @@
-# Boîtier 4G Broodautomate — LILYGO T-A7670E (programme v1.7)
+# Boîtier 4G Broodautomate — LILYGO T-A7670E (programme v2.0.1)
 
 Le boîtier reste branché sur la prise RS232 de la machine FAS. Il fait trois choses :
 
@@ -17,6 +17,39 @@ les plus anciens, stock, porte, température, coupures, erreurs de la machine da
 
 **Sécurité** : le boîtier ne fait que lire. Il n'envoie jamais de commande d'écriture ni d'effacement :
 toute autre trame est bloquée avant l'envoi (même liste de sécurité que le logiciel).
+
+---
+
+## Mise à jour v1.7 → v2.0.1 : plus de « refuse l'accès » ni de « 10 START sans réponse »
+
+**Ce qui change dans le dialogue avec la machine** (les deux pannes venaient de là) :
+- après le dernier accusé (ACK), le boîtier se tait 700 ms : la machine ne remplace plus son code d'accès ;
+- il n'envoie plus jamais de NACK : c'est ce qui rendait la machine muette ;
+- 1 seconde de silence avant chaque START ;
+- si la machine refuse quand même le code 0000, il réessaie tout de suite, une fois, avec `02 01 00 00` (code de secours) et
+  le dit à Broodautomate (« code de secours utilisé »).
+
+**Aussi** : mémoire libre du boîtier et derniers messages avant une panne visibles dans le détail du boîtier ; Power Lift ou
+FAS 480 choisie dans `config.h` (`PROTOCOLE`, 1 par défaut) au lieu d'une recherche automatique ; relevé géant, mémoire ou
+compteur de ventes abîmés refusés. La mise à jour à distance (`maj.h`) est écrite mais **pas activée** : rien ne se
+télécharge tout seul.
+
+**Ordre** : aucun. Broodautomate v5.40.1 (appli et serveur) marche avec les boîtiers v1.7 **et** v2.0.1.
+
+**Téléverser sur un boîtier déjà en service** (même boîtier dans Broodautomate : historique, ventes et alertes restent) :
+1. Technique → 📡 Boîtiers 4G → 🔑 sur ce boîtier → « Créer une nouvelle clé » → **FAS Power Lift** et la carte SIM → **Télécharger le
+   programme complet**. À faire juste avant de téléverser (l'ancienne clé ne marche plus dès que la nouvelle est créée).
+2. Décompresse, ouvre `broodautomate_lilygo.ino`, carte **ESP32 Dev Module**, le bon port, **Téléverser**.
+3. Moniteur série (115200) : `Broodautomate — boîtier 4G LILYGO v2.0.1`, puis `[Mémoire] Retrouvée` (rien n'est renvoyé en double).
+4. Dans Broodautomate, la version du boîtier devient « v2.0.1 1NCE UDP ».
+
+Si tu as gardé le dossier du boîtier : remplace les **9 autres fichiers** et garde ton `config.h`, en y mettant `PROTOCOLE 1`.
+
+**Revenir à la v1.7** : mets les 8 fichiers du programme v1.7 (historique GitHub, commit `62fe35c`) à côté de ce `config.h`, téléverse.
+
+**Vérifié sur ordinateur le 02/01/2027** : compilation pour l'ESP32 (« ESP32 Dev Module », cartes esp32 3.3.12 et 2.0.17) sans
+erreur ni avertissement, avec le `config.h` donné par le site et ceux des v1.6.2 et v1.7 ; passage v1.7.0 → v2.0.1 dans le
+simulateur (mémoire retrouvée, ventes complètes). **Pas encore vérifié** : sur un vrai boîtier et une vraie machine.
 
 ---
 
@@ -81,7 +114,7 @@ affiche une erreur au téléversement, copie-la à Claude.
 
 **Programme complet, déjà rempli.** Dans Broodautomate (Technique → 📡 Boîtiers 4G → **Ajouter un boîtier**), tu choisis
 la **carte SIM** (Digi ou 1NCE). La fenêtre de la clé propose **⬇️ Télécharger le programme complet (.zip)** : le dossier
-`broodautomate_lilygo` avec les 9 fichiers, et `config.h` déjà rempli (`MODE 0`, la clé de CE boîtier, l'APN de la carte,
+`broodautomate_lilygo` avec les 10 fichiers, et `config.h` déjà rempli (`MODE 0`, la clé de CE boîtier, l'APN de la carte,
 l'écoute UDP pour 1NCE). Décompresse, ouvre `broodautomate_lilygo.ino`, téléverse : **rien à écrire**.
 Boîtier déjà déclaré : bouton 🔑 « Nouvelle clé » (la nouvelle clé remplace l'ancienne : téléverse le nouveau programme).
 Le fichier contient la clé secrète du boîtier : ne le donne à personne. Il est fabriqué dans le navigateur (rien n'est envoyé).
@@ -270,7 +303,7 @@ Dans **Mes machines**, le « N° de plaque » de la machine doit être le numér
 1. Arduino IDE 2 avec la carte **esp32 (Espressif)** déjà installée (Gestionnaire de carte).
 2. Télécharge le programme : https://lamrich226-cmd.github.io/broodautomate/lilygo/broodautomate_lilygo.zip
    (aussi : bouton **⬇️ Programme du boîtier** dans Broodautomate). Clic droit sur le fichier → **Extraire tout**.
-   Les 9 fichiers doivent rester ensemble dans le dossier `broodautomate_lilygo`.
+   Les 10 fichiers doivent rester ensemble dans le dossier `broodautomate_lilygo`.
    v1.5 : avec le **programme complet** de l'étape 2, `config.h` est déjà rempli : saute le point 4.
    Arduino IDE → **Fichier → Ouvrir** → `broodautomate_lilygo.ino`.
 3. **Outils → Type de carte → esp32 → ESP32 Dev Module.**

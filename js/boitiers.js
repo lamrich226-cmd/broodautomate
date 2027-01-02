@@ -294,7 +294,7 @@ window.BA = window.BA || {};
     audit.delta_count = appliquer ? diff.deltaCount : null;
     audit.delta_value = appliquer ? diff.deltaValue : null;
     // v5.39 : srvCut = le serveur date les coupures de ce boîtier (table ba_coupures lue) : les coupures du journal de la machine ne
-    // font pas leur propre alerte ; c'est « Coupure de courant » (heures du boîtier) qui les montre (v5.40.0 : horloge arrêtée ou non)
+    // font pas leur propre alerte ; c'est « Coupure de courant » (heures du boîtier) qui les montre (v5.39.9 : horloge arrêtée ou non)
     const x0 = { t: tm, src: "4g", analyse: lite, audit, ancien: ancien && !reset ? { total_count: ancien.total_count } : null, diff, nv, srvCut: coupInstalled === true };
     let fait = false;
     BA.Store.update(s => {
@@ -1267,7 +1267,7 @@ window.BA = window.BA || {};
         // §98 : l'enregistrement cloud a échoué (réseau/droits). On PRÉVIENT l'utilisateur (avant, c'était silencieux)
         // pour qu'il sache que la machine n'est pas encore synchronisée et qu'il réessaie.
         console.warn("Machine dans Supabase :", e.message);
-        U().toast("⚠️ " + t("bx_error", { e: "machine non enregistrée dans le cloud — " + (e.message || "") }), 8000);
+        U().toast("⚠️ " + t("bx_err_cloud", { e: e.message || "" }), 8000);
       }
     }
     return id;

@@ -258,7 +258,7 @@ type Journal = { n: number | null; sig: string | null; varie?: boolean };
 // Ce relevé montre-t-il une NOUVELLE coupure notée par la machine ? true / false / null (impossible à dire).
 //   relevé allégé : les lignes des coupures n'y sont que si le journal a changé ; les mêmes lignes qu'avant = relevé renvoyé
 //   (réponse perdue) : rien de nouveau. Relevé complet : on compare le nombre de coupures.
-//   Journal plein (10) : une coupure de plus chasse la plus ancienne, le nombre ne change plus. Les LIGNES changent (v5.40.0), sauf
+//   Journal plein (10) : une coupure de plus chasse la plus ancienne, le nombre ne change plus. Les LIGNES changent (v5.39.9), sauf
 //   si les dix sont identiques (horloge arrêtée) : là seulement, impossible à dire.
 function powNouvelle(p: Pow, av: Journal): boolean | null {
   if (!p.releve) return null;
@@ -756,7 +756,7 @@ Deno.serve(async (req: Request) => {
   else if (lecture.porte === false) porte = { ouverte: false, depuis: new Date().toISOString(), alerte: false };
 
   // v5.39 : journal des coupures de la machine, gardé dans l'état du boîtier : « pw » = nombre de coupures, « pws » = empreinte de
-  // leurs lignes, « pwv » = pas toutes à la même heure (v5.40.0), au dernier relevé qui les donnait
+  // leurs lignes, « pwv » = pas toutes à la même heure (v5.39.9), au dernier relevé qui les donnait
   const pow = lirePow(raw, b.role);
   const bi = boitier.info || {};
   let journal: Journal = { n: typeof bi.pw === "number" ? bi.pw : null, sig: typeof bi.pws === "string" ? bi.pws : null, varie: bi.pwv === true };

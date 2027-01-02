@@ -1,5 +1,5 @@
 // ============================================================
-// BROODAUTOMATE — Boîtier 4G pour distributeur FAS (LILYGO T-A7670E) — v1.7.0
+// BROODAUTOMATE — Boîtier 4G pour distributeur FAS (LILYGO T-A7670E) — v2.0.1
 //
 // Ce fichier ne contient que ce mode d'emploi : le programme est dans les
 // autres onglets. LE SEUL ONGLET À MODIFIER EST « config.h ».
@@ -18,7 +18,11 @@
 //   envoi.h         préparation des envois
 //   filtre.h        v1.3 : retire du relevé les lignes inutiles avant l'envoi 4G (moins de data)
 //                   v1.7 : relevé allégé « seulement ce qui a changé » et sa mémoire
+//   maj.h           mise à jour à distance (écrite, pas encore activée)
 //
+// v2.0.1 : plus de « refuse l'accès » ni de « 10 START sans réponse » : 700 ms de silence après le dernier ACK, jamais de NACK,
+//        1 s de silence avant START, code de secours 02 01 00 00 après un refus (une fois, signalé à Broodautomate).
+//        Ton config.h d'avant marche tel quel ; mets-y PROTOCOLE 1 (Power Lift) ou 2 (FAS 480).
 // v1.7 : relevés ALLÉGÉS. Après le premier relevé complet d'une machine, le boîtier n'envoie que ce qui a changé :
 //        compteurs de ventes (toujours complets : aucune vente perdue), événements NOUVEAUX seulement (le journal de la
 //        machine n'est plus répété à chaque relevé), température si elle bouge de 1 °C. Il garde en mémoire permanente

@@ -919,7 +919,7 @@ window.BA = window.BA || {};
       bas2: e.code === "COUNTERS_DOWN" ? (d.ignore ? t("ev_down_ignore", { n: Number(d.n) || 1 }) : t("ev_down_new")) : ""
     };
     // v5.39 : coupures de courant. POWER_LOG : journal de la machine (heure de la machine, ou aucune si son horloge est arrêtée ;
-    // court : moins d'une minute, horloge en marche, v5.40.0) ;
+    // court : moins d'une minute, horloge en marche, v5.39.9) ;
     // POWER_CUT : heures du boîtier (dernier signe de vie, retour du courant) et durée au plus
     if (e.code === "POWER_LOG") vars.txt = d.court ? t("evd_power_log_m", { off: E(d.off || "?") }) : d.off && d.off === d.on ? t("evd_power_log_x", { off: E(d.off) }) : t("evd_power_log_n", { off: E(d.off || "?"), on: E(d.on || "?") });
     if (e.code === "POWER_CUT") vars.txt = cutTxt(d);

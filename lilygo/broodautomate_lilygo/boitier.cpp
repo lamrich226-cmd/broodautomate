@@ -1,5 +1,5 @@
 // ============================================================
-// BROODAUTOMATE — Boîtier 4G LILYGO T-A7670E (programme principal, v1.9.0)
+// BROODAUTOMATE — Boîtier 4G LILYGO T-A7670E (programme principal, v2.0.1)
 // Lit la machine FAS en RS232 (lecture seule, comme le câble de Broodautomate) et envoie
 // les relevés à Supabase par la 4G (carte 1NCE : en UDP, voir v1.6 ; autres cartes : HTTPS).
 //   • v1.7.0 : relevés ALLÉGÉS : après le premier relevé complet, le boîtier n'envoie que ce qui a changé (ventes toujours

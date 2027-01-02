@@ -103,7 +103,7 @@ const versions = (f, dev) => f.requests.filter(q => q.device === dev && /ba_stat
 
 (async () => {
   console.log("== 0. Fichiers");
-  ok("version 5.40.0 partout (config, sw, index, operateur)", /version: "5\.39\.9"/.test(lire("js/config.js")) && /v5\.39\.9/.test(lire("sw.js")) && !/\?v=5\.39\.[0-8]"/.test(lire("index.html") + lire("operateur.html")));
+  ok("version 5.40.1 partout (config, sw, index, operateur)", /version: "5\.40\.1"/.test(lire("js/config.js")) && /v5\.40\.1/.test(lire("sw.js")) && !/\?v=5\.(?:3\d\.\d+|40\.0)"/.test(lire("index.html") + lire("operateur.html")));
   const sr = lire("js/store-reel.js");
   ok("store-reel.js : avant d'écrire « hist », la base est relue si elle a changé ; « hist » écrit avec contrôle de version (refus : relu, puis on recommence)",
     /const vBase = await backend\.version\(\);\s*if \(vBase > base\.version\) \{ histAttente = null; await rebase\(vBase\); continue; \}\s*const rh = await backend\.saveHist\(histVer, sp\.hist\);\s*if \(!rh\.ok\) \{ histForce = true;/.test(sr)
