@@ -72,10 +72,12 @@ function recoller(morceaux: { idx: number; total: number; data: string }[]): str
 // v5.40.2 : ce message est-il déjà la réponse du boîtier à « Lire maintenant » ? Il répond en DEUX messages : le relevé complet, puis, 1 à 2 s
 // après, un petit message avec le résultat (« fait »). Entre les deux, la demande est encore « attente » : la renvoyer faisait lire la machine
 // une deuxième fois pour rien (environ 10 s et un relevé de plus à chaque demande). Un relevé demandé est toujours COMPLET ; ceux d'une vente
-// ou d'un contrôle sont allégés (« MA5*BOITIER*PARTIEL »). Dans le doute (date illisible, demande de plus de 3 min) : non, donc on renvoie.
+// ou d'un contrôle sont allégés (« MA5*BOITIER*PARTIEL »). Le tout premier message après un démarrage (« premier ») n'est jamais la réponse :
+// un boîtier neuf envoie alors un relevé complet de lui-même, et il était encore éteint quand la demande est partie.
+// Dans le doute (date illisible, demande de plus de 3 min) : non, donc on renvoie.
 // deno-lint-ignore no-explicit-any
 function repondDeja(b: any, creeAt: unknown, maintenant: number): boolean {
-  if (!b || typeof b.raw !== "string" || b.role === "machine" || b.raw.includes("MA5*BOITIER*PARTIEL")) return false;
+  if (!b || typeof b.raw !== "string" || b.role === "machine" || b.premier === true || b.raw.includes("MA5*BOITIER*PARTIEL")) return false;
   const age = maintenant - Date.parse(String(creeAt));
   return age > -60000 && age < REPONSE_MS;
 }

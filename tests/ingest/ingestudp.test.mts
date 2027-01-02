@@ -126,6 +126,10 @@ y = await recu({ role: "machine", raw: "DXS*FAS000000001*VA*V1/6*1\r\nEA1*EGS*27
 ok("filet gardé : un message de la machine (porte) n'est pas la réponse → renvoyé", y.lires.join() === "lire 92", y.lires);
 y = await recu({});
 ok("filet gardé : un signal de vie n'est pas la réponse → renvoyé", y.lires.join() === "lire 92", y.lires);
+y = await recu({ role: "boitier", liste: 2, raw: COMPLET, premier: true });
+ok("filet gardé : le boîtier vient de démarrer (1er message, relevé complet d'un boîtier neuf) : il n'a pas pu recevoir la demande → renvoyé", y.lires.join() === "lire 92", y.lires);
+y = await recu({ role: "boitier", liste: 2, raw: COMPLET, premier: false });
+ok("boîtier déjà en marche, relevé complet : c'est la réponse → pas renvoyé", y.lires.length === 0, y.lires);
 T.ba_demandes.find(r => r.id === 92).cree_at = ilya(4);
 y = await recu({ role: "boitier", liste: 2, raw: COMPLET });
 ok("filet gardé : relevé complet alors que la demande attend depuis 4 min → renvoyé (ce n'est plus la réponse à l'envoi immédiat)", y.lires.join() === "lire 92", y.lires);
