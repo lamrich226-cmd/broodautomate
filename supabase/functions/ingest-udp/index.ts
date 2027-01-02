@@ -24,6 +24,7 @@ const reponse = (o: Record<string, unknown>, status = 200) => new Response(JSON.
 
 // ==== DÉBUT LOGIQUE PURE (testée hors Supabase) ====
 const VIE_DEMANDE_MS = 35 * 60000;  // v5.29 : durée de vie d'une demande « Lire maintenant » (la même dans l'appli et dans lire-1nce)
+const REPONSE_MS = 3 * 60000;       // v5.40.2 : temps laissé au boîtier pour répondre à l'envoi immédiat de « lire N » (en vrai : 6 à 14 s)
 const MAX_MORCEAUX = 40;            // 40 × 440 octets = 17 Ko : plus que le plus gros relevé permis
 const MAX_TOTAL_OCTETS = 20000;
 
@@ -66,6 +67,17 @@ function recoller(morceaux: { idx: number; total: number; data: string }[]): str
   let o = "";
   for (let i = 0; i < total; i++) { const d = par.get(i); if (d === undefined) return null; o += d; }
   return o.length <= MAX_TOTAL_OCTETS ? o : null;
+}
+
+// v5.40.2 : ce message est-il déjà la réponse du boîtier à « Lire maintenant » ? Il répond en DEUX messages : le relevé complet, puis, 1 à 2 s
+// après, un petit message avec le résultat (« fait »). Entre les deux, la demande est encore « attente » : la renvoyer faisait lire la machine
+// une deuxième fois pour rien (environ 10 s et un relevé de plus à chaque demande). Un relevé demandé est toujours COMPLET ; ceux d'une vente
+// ou d'un contrôle sont allégés (« MA5*BOITIER*PARTIEL »). Dans le doute (date illisible, demande de plus de 3 min) : non, donc on renvoie.
+// deno-lint-ignore no-explicit-any
+function repondDeja(b: any, creeAt: unknown, maintenant: number): boolean {
+  if (!b || typeof b.raw !== "string" || b.role === "machine" || b.raw.includes("MA5*BOITIER*PARTIEL")) return false;
+  const age = maintenant - Date.parse(String(creeAt));
+  return age > -60000 && age < REPONSE_MS;
 }
 
 // Accusé de réception : « ok <séquence> » renvoyé au boîtier par l'API 1NCE (même chemin que « lire », mêmes secrets NCE_API_USER / NCE_API_PASSWORD).
@@ -176,8 +188,8 @@ Deno.serve(async (req: Request) => {
       const { data: dev2 } = await admin.from("devices").select("id").eq("iccid", iccid).maybeSingle();
       if (dev2) {
         const depuis = new Date(Date.now() - VIE_DEMANDE_MS).toISOString();
-        const { data: dem } = await admin.from("ba_demandes").select("id, brut").eq("device_id", dev2.id).eq("statut", "attente").gte("cree_at", depuis).order("id", { ascending: true }).limit(1).maybeSingle();
-        if (dem) await accuserSiPossible(iccid, m.seq, "lire " + Math.floor(Number(dem.id)) + (dem.brut ? " b" : ""));
+        const { data: dem } = await admin.from("ba_demandes").select("id, brut, cree_at").eq("device_id", dev2.id).eq("statut", "attente").gte("cree_at", depuis).order("id", { ascending: true }).limit(1).maybeSingle();
+        if (dem && !repondDeja(b, dem.cree_at, Date.now())) await accuserSiPossible(iccid, m.seq, "lire " + Math.floor(Number(dem.id)) + (dem.brut ? " b" : ""));
       }
     } catch (_e) { /* sans gravité : le prochain message réessaie */ }
   }

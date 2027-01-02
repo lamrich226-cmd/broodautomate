@@ -101,6 +101,39 @@ T.ba_demandes.find(r => r.id === 84).cree_at = ilya(2);
 avant = nce.length;
 x = await envoyer("U1|32|0|1|" + JSON.stringify({ fw: "1.6.2", seq: 32, st: "ok" }));
 ok("filet de sécurité : flux brut → « lire 84 b »", nce.slice(avant).some(n => n.corps && n.corps.payload === "lire 84 b"), nce.slice(avant));
+T.ba_demandes.find(r => r.id === 84).statut = "faite";
+
+// v5.40.2 : le boîtier répond à « Lire maintenant » en DEUX messages : le relevé complet, puis un petit message avec le résultat (« fait »).
+// Entre les deux la demande est encore « attente » : « lire N » était renvoyé, et la machine était lue une deuxième fois pour rien.
+const COMPLET = "DXS*FAS000000001*VA*V1/6*1\r\nVA1*300*100\r\nDXE*1*1", ALLEGE = "DXS*FAS000000001*VA*V1/6*1\r\nVA1*300*100\r\nMA5*BOITIER*PARTIEL\r\nDXE*1*1";
+const secondes = (n: number) => new Date(Date.now() - n * 1000).toISOString();
+const lires = (d: number) => nce.slice(d).filter(n => n.corps && /^lire/.test(String(n.corps.payload))).map(n => n.corps.payload);
+let sq = 40; const recu = async (b: any) => { avant = nce.length; const r = await envoyer("U1|" + (++sq) + "|0|1|" + JSON.stringify({ fw: "2.0.1 1NCE UDP", seq: sq, st: "ok", stok: true, ...b })); return { ...r, lires: lires(avant), ok: nce.slice(avant).some(n => n.corps && n.corps.payload === "ok " + sq) }; };
+T.ba_demandes.push({ id: 90, device_id: "d1", statut: "attente", cree_at: secondes(12), brut: false });
+let y = await recu({ role: "boitier", liste: 2, raw: COMPLET });
+ok("« Lire maintenant » : le relevé complet arrive 12 s après la demande → « lire 90 » n'est PAS renvoyé (une seule lecture), « ok » est envoyé", y.s === 200 && y.ok && y.lires.length === 0, y);
+y = await recu({ fait: 90, dok: true });
+ok("le résultat arrive dans le message suivant : demande « faite », rien de renvoyé", T.ba_demandes.find(r => r.id === 90).statut === "faite" && y.lires.length === 0, [T.ba_demandes.find(r => r.id === 90), y.lires]);
+T.ba_demandes.push({ id: 91, device_id: "d1", statut: "attente", cree_at: secondes(12), brut: true });
+y = await recu({ role: "boitier", liste: 2, raw: COMPLET });
+ok("pareil pour le flux brut", y.lires.length === 0, y.lires);
+T.ba_demandes.find(r => r.id === 91).statut = "faite";
+// le filet de sécurité reste entier : si le boîtier n'est PAS en train de répondre, la demande est renvoyée
+T.ba_demandes.push({ id: 92, device_id: "d1", statut: "attente", cree_at: secondes(12), brut: false });
+y = await recu({ role: "boitier", liste: 2, raw: ALLEGE });
+ok("filet gardé : un relevé allégé (une vente) n'est pas la réponse → « lire 92 » renvoyé", y.lires.join() === "lire 92", y.lires);
+y = await recu({ role: "machine", raw: "DXS*FAS000000001*VA*V1/6*1\r\nEA1*EGS*270102*1922***+120\r\nDXE*1*1" });
+ok("filet gardé : un message de la machine (porte) n'est pas la réponse → renvoyé", y.lires.join() === "lire 92", y.lires);
+y = await recu({});
+ok("filet gardé : un signal de vie n'est pas la réponse → renvoyé", y.lires.join() === "lire 92", y.lires);
+T.ba_demandes.find(r => r.id === 92).cree_at = ilya(4);
+y = await recu({ role: "boitier", liste: 2, raw: COMPLET });
+ok("filet gardé : relevé complet alors que la demande attend depuis 4 min → renvoyé (ce n'est plus la réponse à l'envoi immédiat)", y.lires.join() === "lire 92", y.lires);
+T.ba_demandes.find(r => r.id === 92).cree_at = "pas une date";
+y = await recu({ role: "boitier", liste: 2, raw: COMPLET });
+ok("date de la demande illisible : en cas de doute, renvoyé", y.s === 200 && y.lires.join() === "lire 92", y);
+T.ba_demandes.find(r => r.id === 92).statut = "faite";
+
 delete env.INGEST_UDP_SECRET; x = await envoyer("U1|11|0|1|" + msg);
 ok("secret non configuré → 401 (jamais ouvert par défaut)", x.s === 401, x);
 ok("aucun secret écrit dans le code", !/INGEST_UDP_SECRET\s*=\s*["']/.test(src));
